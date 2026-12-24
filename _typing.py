@@ -1,183 +1,575 @@
-"""Type aliases describing the backends Narwhals dispatches to.
-
-Built-in backends are enumerated as `Literal` unions (`Backend`, `EagerAllowed`, `LazyAllowed`, ...).
-Plugin backends are discovered at runtime and cannot join those unions, so `PluginName` uses a
-[`NewType`](https://typing.python.org/en/latest/spec/aliases.html#newtype) instead:
-type checkers treat it as a distinct subtype of `str`, therefore:
-
-- an arbitrary `str` is still rejected where a `backend` is expected, and
-- a value explicitly wrapped as `PluginName("...")` is accepted.
-"""
-
 from __future__ import annotations
 
-from types import ModuleType
-from typing import TYPE_CHECKING, Literal, NewType
+from builtins import type as type_t  # pyright: ignore[reportUnusedImport]
+from collections.abc import (
+    Callable,
+    Hashable,
+    Iterator,
+    Mapping,
+    MutableMapping,
+    Sequence,
+)
+from datetime import (
+    date,
+    datetime,
+    timedelta,
+    tzinfo,
+)
+from os import PathLike
+from types import EllipsisType
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Literal,
+    ParamSpec,
+    Protocol,
+    SupportsIndex,
+    TypeAlias,
+    TypeVar,
+    Union,
+    overload,
+)
 
-from narwhals._typing_compat import TypeVar
-from narwhals._utils import Implementation, _NoDefault
+import numpy as np
+import numpy.typing as npt
+
+# To prevent import cycles place any internal imports in the branch below
+# and use a string literal forward reference to it in subsequent types
+# https://mypy.readthedocs.io/en/latest/common_issues.html#import-cycles
+
+# Note that Union is needed when a Union includes a pandas type
 
 if TYPE_CHECKING:
-    from typing import TypeAlias
+    from pandas._libs import (
+        NaTType,
+        Period,
+        Timedelta,
+        Timestamp,
+    )
+    from pandas._libs.tslibs import BaseOffset
 
-# `str` aliases
-_Polars: TypeAlias = Literal["polars"]
-_Arrow: TypeAlias = Literal["pyarrow"]
-_Dask: TypeAlias = Literal["dask"]
-_DuckDB: TypeAlias = Literal["duckdb"]
-_Pandas: TypeAlias = Literal["pandas"]
-_Modin: TypeAlias = Literal["modin"]
-_CuDF: TypeAlias = Literal["cudf"]
-_PySpark: TypeAlias = Literal["pyspark"]
-_SQLFrame: TypeAlias = Literal["sqlframe"]
-_PySparkConnect: TypeAlias = Literal["pyspark[connect]"]
-_Ibis: TypeAlias = Literal["ibis"]
-_PandasLike: TypeAlias = Literal[_Pandas, _CuDF, _Modin]
-_SparkLike: TypeAlias = Literal[_PySpark, _SQLFrame, _PySparkConnect]
-_EagerOnly: TypeAlias = Literal[_PandasLike, _Arrow]
-_EagerAllowed: TypeAlias = Literal[_Polars, _EagerOnly]
-_LazyOnly: TypeAlias = Literal[_SparkLike, _Dask, _DuckDB, _Ibis]
-_LazyAllowed: TypeAlias = Literal[_Polars, _LazyOnly]
+    from pandas.core.dtypes.dtypes import ExtensionDtype
 
-# `Implementation` aliases
-_PandasImpl: TypeAlias = Literal[Implementation.PANDAS]
-_ModinImpl: TypeAlias = Literal[Implementation.MODIN]
-_CuDFImpl: TypeAlias = Literal[Implementation.CUDF]
-_PySparkImpl: TypeAlias = Literal[Implementation.PYSPARK]
-_SQLFrameImpl: TypeAlias = Literal[Implementation.SQLFRAME]
-_PySparkConnectImpl: TypeAlias = Literal[Implementation.PYSPARK_CONNECT]
-_PolarsImpl: TypeAlias = Literal[Implementation.POLARS]
-_ArrowImpl: TypeAlias = Literal[Implementation.PYARROW]
-_DaskImpl: TypeAlias = Literal[Implementation.DASK]
-_DuckDBImpl: TypeAlias = Literal[Implementation.DUCKDB]
-_IbisImpl: TypeAlias = Literal[Implementation.IBIS]
-_PandasLikeImpl: TypeAlias = Literal[_PandasImpl, _CuDFImpl, _ModinImpl]
-_SparkLikeImpl: TypeAlias = Literal[_PySparkImpl, _SQLFrameImpl, _PySparkConnectImpl]
-_EagerOnlyImpl: TypeAlias = Literal[_PandasLikeImpl, _ArrowImpl]
-_EagerAllowedImpl: TypeAlias = Literal[_EagerOnlyImpl, _PolarsImpl]  # noqa: PYI047
-_LazyOnlyImpl: TypeAlias = Literal[_SparkLikeImpl, _DaskImpl, _DuckDBImpl, _IbisImpl]
-_LazyAllowedImpl: TypeAlias = Literal[_LazyOnlyImpl, _PolarsImpl]  # noqa: PYI047
+    from pandas import (
+        DatetimeIndex,
+        Interval,
+        PeriodIndex,
+        TimedeltaIndex,
+    )
+    from pandas.arrays import (
+        DatetimeArray,
+        TimedeltaArray,
+    )
+    from pandas.core.arrays.base import ExtensionArray
+    from pandas.core.frame import DataFrame
+    from pandas.core.generic import NDFrame
+    from pandas.core.groupby.generic import (
+        DataFrameGroupBy,
+        GroupBy,
+        SeriesGroupBy,
+    )
+    from pandas.core.indexes.base import Index
+    from pandas.core.internals import (
+        BlockManager,
+        SingleBlockManager,
+    )
+    from pandas.core.resample import Resampler
+    from pandas.core.series import Series
+    from pandas.core.window.rolling import BaseWindow
 
-# NOTE: Temporary aliases for gaps in `LazyFrame.collect`, `DataFrame.lazy`, see:
-# - https://github.com/narwhals-dev/narwhals/pull/2971#discussion_r2277137003
-# - https://github.com/narwhals-dev/narwhals/pull/3002#issuecomment-3194267667
-_LazyFrameCollectImpl: TypeAlias = Literal[_PandasImpl, _PolarsImpl, _ArrowImpl]  # noqa: PYI047
+    from pandas.io.formats.format import EngFormatter
+    from pandas.tseries.holiday import AbstractHolidayCalendar
 
-# `str | Implementation` aliases
-Pandas: TypeAlias = Literal[_Pandas, _PandasImpl]
-CuDF: TypeAlias = Literal[_CuDF, _CuDFImpl]
-Modin: TypeAlias = Literal[_Modin, _ModinImpl]
-PySpark: TypeAlias = Literal[_PySpark, _PySparkImpl]
-SQLFrame: TypeAlias = Literal[_SQLFrame, _SQLFrameImpl]
-PySparkConnect: TypeAlias = Literal[_PySparkConnect, _PySparkConnectImpl]
-Polars: TypeAlias = Literal[_Polars, _PolarsImpl]
-Arrow: TypeAlias = Literal[_Arrow, _ArrowImpl]
-Dask: TypeAlias = Literal[_Dask, _DaskImpl]
-DuckDB: TypeAlias = Literal[_DuckDB, _DuckDBImpl]
-Ibis: TypeAlias = Literal[_Ibis, _IbisImpl]
-PandasLike: TypeAlias = Literal[_PandasLike, _PandasLikeImpl]
-SparkLike: TypeAlias = Literal[_SparkLike, _SparkLikeImpl]
-EagerOnly: TypeAlias = Literal[PandasLike, Arrow]
-LazyOnly: TypeAlias = Literal[SparkLike, Dask, DuckDB, Ibis]
-EagerAllowed: TypeAlias = Literal[EagerOnly, Polars]
-"""A string name or [`narwhals.Implementation`][] of an eager backend.
+    ScalarLike_co: TypeAlias = int | float | complex | str | bytes | np.generic
 
-- A string name, one of: `"cudf"`, `"modin"`, `"pandas"`, `"pyarrow"`, `"polars"`.
-- An Implementation, such as: `Implementation.CUDF`, `Implementation.MODIN`, ...
-"""
+    # numpy compatible types
+    NumpyValueArrayLike: TypeAlias = ScalarLike_co | npt.ArrayLike
+    NumpySorter: TypeAlias = npt.NDArray[np.integer] | None
 
-LazyAllowed: TypeAlias = Literal[LazyOnly, Polars]
-"""A string name or [`narwhals.Implementation`][] of a lazy backend.
 
-- A string name, such as: `"duckdb"`, `"ibis"`, `"dask"`, `"sqlframe"`, ...
-- An Implementation, such as: `Implementation.POLARS`, `Implementation.PYSPARK`, ...
-"""
+P = ParamSpec("P")
 
-BackendName: TypeAlias = Literal[_EagerAllowed, _LazyAllowed]
-Backend: TypeAlias = Literal[EagerAllowed, LazyAllowed]
-"""A string name or [`narwhals.Implementation`][] of a supported
-backend (either eager or lazy).
+HashableT = TypeVar("HashableT", bound=Hashable)
+HashableT2 = TypeVar("HashableT2", bound=Hashable)
+MutableMappingT = TypeVar("MutableMappingT", bound=MutableMapping)
 
-- A string name, such as: `"duckdb"`, `"ibis"`, `"pandas"`, `"pyarrow"`, `"polars"`, ...
-- An Implementation, such as: `Implementation.DASK`, `Implementation.PYSPARK`, ...
-"""
+# array-like
 
-PluginName = NewType("PluginName", str)
-"""Name of a plugin's [entry point](https://packaging.python.org/en/latest/specifications/entry-points/).
+ArrayLike: TypeAlias = Union["ExtensionArray", np.ndarray]
+ArrayLikeT = TypeVar("ArrayLikeT", "ExtensionArray", np.ndarray)
+AnyArrayLike: TypeAlias = Union[ArrayLike, "Index", "Series"]
+TimeArrayLike: TypeAlias = Union["DatetimeArray", "TimedeltaArray"]
 
-- Wrap an entry point name to pass it wherever a `backend` is expected, e.g. `PluginName("my-plugin")`.
-- Add it to a signature's `IntoBackend` parameter to advertise plugin support, e.g. `IntoBackend[EagerAllowed | PluginName]`.
+# list-like
 
-See the `narwhals.plugins` module for how plugin authors register entry points
-and the contract a wrapped name must satisfy.
-"""
+# from https://github.com/hauntsaninja/useful_types
+# includes Sequence-like objects but excludes str and bytes
+_T_co = TypeVar("_T_co", covariant=True)
 
-BackendT = TypeVar("BackendT", bound=Backend | PluginName)
-IntoBackend: TypeAlias = BackendT | ModuleType
-"""Anything that can be converted into a [`narwhals.Implementation`][].
 
-`backend` can be specified in three ways.
+class SequenceNotStr(Protocol[_T_co]):
+    __module__: str = "pandas.api.typing.aliases"
 
-Examples:
-    A string backend name, such as: `"pandas"`, `"pyarrow"`, `"modin"`, `"cudf"`
+    @overload
+    def __getitem__(self, index: SupportsIndex, /) -> _T_co: ...
 
-    >>> import pandas as pd
-    >>> import narwhals as nw
-    >>>
-    >>> data = {"c": [5, 2], "d": [1, 4]}
-    >>> nw.DataFrame.from_dict(data, backend="pandas")
-    ┌──────────────────┐
-    |Narwhals DataFrame|
-    |------------------|
-    |        c  d      |
-    |     0  5  1      |
-    |     1  2  4      |
-    └──────────────────┘
+    @overload
+    def __getitem__(self, index: slice, /) -> Sequence[_T_co]: ...
 
-    An Implementation, such as: `Implementation.POLARS`, `Implementation.DUCKDB`, `Implementation.PYSPARK`
+    def __contains__(self, value: object, /) -> bool: ...
 
-    >>> import narwhals as nw
-    >>> nw.read_parquet("file.parquet", backend=nw.Implementation.PYARROW)
-    ┌──────────────────┐
-    |Narwhals DataFrame|
-    |------------------|
-    |  pyarrow.Table   |
-    |  a: int64        |
-    |  b: int64        |
-    |  ----            |
-    |  a: [[1,2]]      |
-    |  b: [[4,5]]      |
-    └──────────────────┘
+    def __len__(self) -> int: ...
 
-    A python module, such as `dask`, `ibis`, `sqlframe`
+    def __iter__(self) -> Iterator[_T_co]: ...
 
-    >>> import numpy as np
-    >>> import polars as pl
-    >>> import narwhals as nw
-    >>>
-    >>> arr = np.arange(5, 10)
-    >>> nw.Series.from_numpy("arr", arr, dtype=nw.Int8, backend=pl)
-    ┌──────────────────┐
-    | Narwhals Series  |
-    |------------------|
-    |shape: (5,)       |
-    |Series: 'arr' [i8]|
-    |[                 |
-    |        5         |
-    |        6         |
-    |        7         |
-    |        8         |
-    |        9         |
-    |]                 |
-    └──────────────────┘
-"""
+    def index(self, value: Any, start: int = ..., stop: int = ..., /) -> int: ...
 
-IntoBackendAny: TypeAlias = IntoBackend[Backend]
-IntoBackendEager: TypeAlias = IntoBackend[EagerAllowed]
-IntoBackendLazy: TypeAlias = IntoBackend[LazyAllowed]
+    def count(self, value: Any, /) -> int: ...
 
-NoDefault: TypeAlias = Literal[_NoDefault.no_default]
-"""The type of [`narwhals.utils.NO_DEFAULT`][], for annotating parameters which accept it."""
+    def __reversed__(self) -> Iterator[_T_co]: ...
 
-IOMethodName: TypeAlias = Literal["read_csv", "read_parquet", "scan_csv", "scan_parquet"]
-"""Name of a Narwhals IO function, dispatched to a same-named namespace method."""
+
+ListLike: TypeAlias = AnyArrayLike | SequenceNotStr | range
+
+# scalars
+
+PythonScalar: TypeAlias = str | float | bool
+DatetimeLikeScalar: TypeAlias = Union["Period", "Timestamp", "Timedelta"]
+
+# aligned with pandas-stubs - typical scalars found in Series.  Explicitly leaves
+# out object
+_IndexIterScalar: TypeAlias = Union[
+    str,
+    bytes,
+    date,
+    datetime,
+    timedelta,
+    np.datetime64,
+    np.timedelta64,
+    bool,
+    int,
+    float,
+    "Timestamp",
+    "Timedelta",
+]
+Scalar: TypeAlias = Union[
+    _IndexIterScalar, "Interval", complex, np.integer, np.floating, np.complexfloating
+]
+
+IntStrT = TypeVar("IntStrT", bound=int | str)
+
+# timestamp and timedelta convertible types
+
+TimestampConvertibleTypes: TypeAlias = Union[
+    "Timestamp", date, np.datetime64, np.int64, float, str
+]
+TimestampNonexistent: TypeAlias = (
+    Literal["shift_forward", "shift_backward", "NaT", "raise"] | timedelta
+)
+
+TimedeltaConvertibleTypes: TypeAlias = Union[
+    "Timedelta", timedelta, np.timedelta64, np.int64, float, str
+]
+Timezone: TypeAlias = str | tzinfo
+
+ToTimestampHow: TypeAlias = Literal["s", "e", "start", "end"]
+
+# NDFrameT is stricter and ensures that the same subclass of NDFrame always is
+# used. E.g. `def func(a: NDFrameT) -> NDFrameT: ...` means that if a
+# Series is passed into a function, a Series is always returned and if a DataFrame is
+# passed in, a DataFrame is always returned.
+NDFrameT = TypeVar("NDFrameT", bound="NDFrame")
+
+IndexT = TypeVar("IndexT", bound="Index")
+FreqIndexT = TypeVar("FreqIndexT", "DatetimeIndex", "PeriodIndex", "TimedeltaIndex")
+NumpyIndexT = TypeVar("NumpyIndexT", np.ndarray, "Index")
+
+AxisInt: TypeAlias = int
+Axis: TypeAlias = AxisInt | Literal["index", "columns", "rows"]
+IndexLabel: TypeAlias = Hashable | Sequence[Hashable]
+Level: TypeAlias = Hashable
+Shape: TypeAlias = tuple[int, ...]
+Suffixes: TypeAlias = Sequence[str | None]
+Ordered: TypeAlias = bool | None
+JSONSerializable: TypeAlias = PythonScalar | list | dict | None
+Frequency: TypeAlias = Union[str, "BaseOffset"]
+Axes: TypeAlias = ListLike
+
+RandomState: TypeAlias = (
+    int
+    | np.ndarray
+    | np.random.Generator
+    | np.random.BitGenerator
+    | np.random.RandomState
+)
+
+
+# dtypes
+NpDtype: TypeAlias = str | np.dtype | type[str | complex | bool | object]
+Dtype: TypeAlias = Union["ExtensionDtype", NpDtype]
+AstypeArg: TypeAlias = Union["ExtensionDtype", npt.DTypeLike]
+# DtypeArg specifies all allowable dtypes in a functions its dtype argument
+DtypeArg: TypeAlias = Dtype | Mapping[Hashable, Dtype]
+DtypeObj: TypeAlias = Union[np.dtype, "ExtensionDtype"]
+
+# converters
+ConvertersArg: TypeAlias = dict[Hashable, Callable[[Dtype], Dtype]]
+
+# parse_dates
+ParseDatesArg: TypeAlias = (
+    bool | list[Hashable] | list[list[Hashable]] | dict[Hashable, list[Hashable]]
+)
+
+# For functions like rename that convert one label to another
+Renamer: TypeAlias = Mapping[Any, Hashable] | Callable[[Any], Hashable]
+
+# to maintain type information across generic functions and parametrization
+T = TypeVar("T")
+
+# used in decorators to preserve the signature of the function it decorates
+# see https://mypy.readthedocs.io/en/stable/generics.html#declaring-decorators
+FuncType: TypeAlias = Callable[..., Any]
+F = TypeVar("F", bound=FuncType)
+TypeT = TypeVar("TypeT", bound=type)
+
+# types of vectorized key functions for DataFrame::sort_values and
+# DataFrame::sort_index, among others
+ValueKeyFunc: TypeAlias = Callable[["Series"], Union["Series", AnyArrayLike]] | None
+IndexKeyFunc: TypeAlias = Callable[["Index"], Union["Index", AnyArrayLike]] | None
+
+# types of `func` kwarg for DataFrame.aggregate and Series.aggregate
+AggFuncTypeBase: TypeAlias = Callable | str
+AggFuncTypeDict: TypeAlias = MutableMapping[
+    Hashable, AggFuncTypeBase | list[AggFuncTypeBase]
+]
+AggFuncType: TypeAlias = AggFuncTypeBase | list[AggFuncTypeBase] | AggFuncTypeDict
+AggObjType: TypeAlias = Union[
+    "Series",
+    "DataFrame",
+    "GroupBy",
+    "SeriesGroupBy",
+    "DataFrameGroupBy",
+    "BaseWindow",
+    "Resampler",
+]
+
+PythonFuncType: TypeAlias = Callable[[Any], Any]
+
+# filenames and file-like-objects
+AnyStr_co = TypeVar("AnyStr_co", str, bytes, covariant=True)
+AnyStr_contra = TypeVar("AnyStr_contra", str, bytes, contravariant=True)
+
+
+class BaseBuffer(Protocol):
+    def seek(self, offset: int, whence: int = ..., /) -> int:
+        # with one argument: gzip.GzipFile, bz2.BZ2File
+        # with two arguments: zip.ZipFile, read_sas
+        ...
+
+    def seekable(self) -> bool:
+        # for bz2.BZ2File
+        ...
+
+    def tell(self) -> int:
+        # for zip.ZipFile, read_stata, to_stata
+        ...
+
+
+class ReadBuffer(BaseBuffer, Protocol[AnyStr_co]):
+    __module__: str = "pandas.api.typing.aliases"
+
+    def read(self, n: int = ..., /) -> AnyStr_co:
+        # for BytesIOWrapper, gzip.GzipFile, bz2.BZ2File
+        ...
+
+
+class WriteBuffer(BaseBuffer, Protocol[AnyStr_contra]):
+    __module__: str = "pandas.api.typing.aliases"
+
+    def write(self, b: AnyStr_contra, /) -> Any:
+        # for gzip.GzipFile, bz2.BZ2File
+        ...
+
+    def flush(self) -> Any:
+        # for gzip.GzipFile, bz2.BZ2File
+        ...
+
+
+class ReadPickleBuffer(ReadBuffer[bytes], Protocol):
+    __module__: str = "pandas.api.typing.aliases"
+
+    def readline(self) -> bytes: ...
+
+
+class WriteExcelBuffer(WriteBuffer[bytes], Protocol):
+    __module__: str = "pandas.api.typing.aliases"
+
+    def truncate(self, size: int | None = ..., /) -> int: ...
+
+
+class ReadCsvBuffer(ReadBuffer[AnyStr_co], Protocol):
+    __module__: str = "pandas.api.typing.aliases"
+
+    def __iter__(self) -> Iterator[AnyStr_co]:
+        # for engine=python
+        ...
+
+    def fileno(self) -> int:
+        # for _MMapWrapper
+        ...
+
+    def readline(self) -> AnyStr_co:
+        # for engine=python
+        ...
+
+    @property
+    def closed(self) -> bool:
+        # for engine=pyarrow
+        ...
+
+
+FilePath: TypeAlias = str | PathLike[str]
+
+# for arbitrary kwargs passed during reading/writing files
+StorageOptions: TypeAlias = dict[str, Any] | None
+
+# compression keywords and compression
+CompressionDict: TypeAlias = dict[str, Any]
+CompressionOptions: TypeAlias = (
+    Literal["infer", "gzip", "bz2", "zip", "xz", "zstd", "tar"] | CompressionDict | None
+)
+ParquetCompressionOptions: TypeAlias = (
+    Literal["snappy", "gzip", "brotli", "lz4", "zstd"] | None
+)
+
+# types in DataFrameFormatter
+FormattersType: TypeAlias = (
+    list[Callable] | tuple[Callable, ...] | Mapping[str | int, Callable]
+)
+ColspaceType: TypeAlias = Mapping[Hashable, str | int]
+FloatFormatType: TypeAlias = Union[str, Callable, "EngFormatter"]
+ColspaceArgType: TypeAlias = (
+    str | int | Sequence[str | int] | Mapping[Hashable, str | int]
+)
+
+# Arguments for fillna()
+FillnaOptions: TypeAlias = Literal["backfill", "bfill", "ffill", "pad"]
+InterpolateOptions: TypeAlias = Literal[
+    "linear",
+    "time",
+    "index",
+    "values",
+    "nearest",
+    "zero",
+    "slinear",
+    "quadratic",
+    "cubic",
+    "barycentric",
+    "polynomial",
+    "krogh",
+    "piecewise_polynomial",
+    "spline",
+    "pchip",
+    "akima",
+    "cubicspline",
+    "from_derivatives",
+]
+
+# internals
+Manager: TypeAlias = Union["BlockManager", "SingleBlockManager"]
+
+# indexing
+# PositionalIndexer -> valid 1D positional indexer, e.g. can pass
+# to ndarray.__getitem__
+# ScalarIndexer is for a single value as the index
+# SequenceIndexer is for list like or slices (but not tuples)
+# PositionalIndexerTuple is extends the PositionalIndexer for 2D arrays
+# These are used in various __getitem__ overloads
+# Using List[int] here rather than Sequence[int] to disallow tuples.
+ScalarIndexer: TypeAlias = int | np.integer
+SequenceIndexer: TypeAlias = slice | EllipsisType | list[int] | np.ndarray
+PositionalIndexer: TypeAlias = ScalarIndexer | SequenceIndexer
+PositionalIndexerTuple: TypeAlias = tuple[PositionalIndexer, PositionalIndexer]
+PositionalIndexer2D: TypeAlias = PositionalIndexer | PositionalIndexerTuple
+TakeIndexer: TypeAlias = Sequence[int] | Sequence[np.integer] | npt.NDArray[np.integer]
+
+# Shared by functions such as drop and astype
+IgnoreRaise: TypeAlias = Literal["ignore", "raise"]
+
+# Windowing rank methods
+WindowingRankType: TypeAlias = Literal["average", "min", "max"]
+
+# rank tie-breaking methods (Series.rank / DataFrame.rank / GroupBy.rank)
+RankMethod: TypeAlias = Literal["average", "min", "max", "first", "dense"]
+RankNaOption: TypeAlias = Literal["keep", "top", "bottom"]
+
+# read_csv engines
+CSVEngine: TypeAlias = Literal["c", "python", "pyarrow", "python-fwf"]
+
+# read_json engines
+JSONEngine: TypeAlias = Literal["ujson", "pyarrow"]
+
+# read_xml parsers
+XMLParsers: TypeAlias = Literal["lxml", "etree"]
+
+# read_html flavors
+HTMLFlavors: TypeAlias = Literal["lxml", "html5lib", "bs4"]
+
+# Interval closed type
+IntervalLeftRight: TypeAlias = Literal["left", "right"]
+IntervalClosedType: TypeAlias = IntervalLeftRight | Literal["both", "neither"]
+
+# datetime and NaTType
+DatetimeNaTType: TypeAlias = Union[datetime, "NaTType"]
+DateTimeErrorChoices: TypeAlias = Literal["raise", "coerce"]
+
+# sort_index
+SortKind: TypeAlias = Literal["quicksort", "mergesort", "heapsort", "stable"]
+NaPosition: TypeAlias = Literal["first", "last"]
+
+# Arguments for nsmallest and nlargest
+NsmallestNlargestKeep: TypeAlias = Literal["first", "last", "all"]
+
+# quantile interpolation
+QuantileInterpolation: TypeAlias = Literal[
+    "linear", "lower", "higher", "midpoint", "nearest"
+]
+
+# plotting
+PlottingOrientation: TypeAlias = Literal["horizontal", "vertical"]
+
+# dropna
+AnyAll: TypeAlias = Literal["any", "all"]
+
+# merge
+MergeHow: TypeAlias = Literal[
+    "left", "right", "inner", "outer", "cross", "left_anti", "right_anti"
+]
+MergeValidate: TypeAlias = Literal[
+    "one_to_one",
+    "1:1",
+    "one_to_many",
+    "1:m",
+    "many_to_one",
+    "m:1",
+    "many_to_many",
+    "m:m",
+]
+
+# join
+JoinHow: TypeAlias = Literal["left", "right", "inner", "outer"]
+JoinValidate: TypeAlias = Literal[
+    "one_to_one",
+    "1:1",
+    "one_to_many",
+    "1:m",
+    "many_to_one",
+    "m:1",
+    "many_to_many",
+    "m:m",
+]
+
+# reindex
+ReindexMethod: TypeAlias = FillnaOptions | Literal["nearest"]
+
+MatplotlibColor: TypeAlias = str | Sequence[float]
+TimeGrouperOrigin: TypeAlias = Union[
+    "Timestamp", Literal["epoch", "start", "start_day", "end", "end_day"]
+]
+TimeAmbiguous: TypeAlias = (
+    Literal["infer", "NaT", "raise"] | bool | npt.NDArray[np.bool_]
+)
+TimeNonexistent: TypeAlias = (
+    Literal["shift_forward", "shift_backward", "NaT", "raise"] | timedelta
+)
+
+DropKeep: TypeAlias = Literal["first", "last", False]
+CorrelationMethod: TypeAlias = (
+    Literal["pearson", "kendall", "spearman"]
+    | Callable[[np.ndarray, np.ndarray], float]
+)
+
+AlignJoin: TypeAlias = Literal["outer", "inner", "left", "right"]
+DtypeBackend: TypeAlias = Literal["pyarrow", "numpy_nullable"]
+
+TimeUnit: TypeAlias = Literal["s", "ms", "us", "ns"]
+OpenFileErrors: TypeAlias = Literal[
+    "strict",
+    "ignore",
+    "replace",
+    "surrogateescape",
+    "xmlcharrefreplace",
+    "backslashreplace",
+    "namereplace",
+]
+
+# update
+UpdateJoin: TypeAlias = Literal["left"]
+
+# applymap
+NaAction: TypeAlias = Literal["ignore"]
+
+# from_dict
+FromDictOrient: TypeAlias = Literal["columns", "index", "tight"]
+
+# to_stata
+ToStataByteorder: TypeAlias = Literal[">", "<", "little", "big"]
+
+# ExcelWriter
+ExcelWriterIfSheetExists: TypeAlias = Literal["error", "new", "replace", "overlay"]
+ExcelWriterMergeCells: TypeAlias = bool | Literal["columns"]
+
+# Offsets
+OffsetCalendar: TypeAlias = Union[np.busdaycalendar, "AbstractHolidayCalendar"]
+
+# read_csv: usecols
+UsecolsArgType: TypeAlias = (
+    SequenceNotStr[Hashable] | range | AnyArrayLike | Callable[[HashableT], bool] | None
+)
+
+# maintain the sub-type of any hashable sequence
+SequenceT = TypeVar("SequenceT", bound=Sequence[Hashable])
+
+SliceType: TypeAlias = Hashable | None
+
+
+# Arrow PyCapsule Interface
+# from https://arrow.apache.org/docs/format/CDataInterface/PyCapsuleInterface.html#protocol-typehints
+
+
+class ArrowArrayExportable(Protocol):
+    """
+    An object with an ``__arrow_c_array__`` method.
+
+    This method indicates the object is an Arrow-compatible object implementing
+    the `Arrow PyCapsule Protocol`_ (exposing the `Arrow C Data Interface`_ in
+    Python), enabling zero-copy Arrow data interchange across libraries.
+
+    .. _Arrow PyCapsule Protocol: https://arrow.apache.org/docs/format/CDataInterface/PyCapsuleInterface.html
+    .. _Arrow C Data Interface: https://arrow.apache.org/docs/format/CDataInterface.html
+
+    """
+
+    def __arrow_c_array__(
+        self, requested_schema: object | None = None
+    ) -> tuple[object, object]: ...
+
+
+class ArrowStreamExportable(Protocol):
+    """
+    An object with an ``__arrow_c_stream__`` method.
+
+    This method indicates the object is an Arrow-compatible object implementing
+    the `Arrow PyCapsule Protocol`_ (exposing the `Arrow C Data Interface`_
+    for streams in Python), enabling zero-copy Arrow data interchange across
+    libraries.
+
+    .. _Arrow PyCapsule Protocol: https://arrow.apache.org/docs/format/CDataInterface/PyCapsuleInterface.html
+    .. _Arrow C Stream Interface: https://arrow.apache.org/docs/format/CStreamInterface.html
+
+    """
+
+    def __arrow_c_stream__(self, requested_schema: object | None = None) -> object: ...
+
+
+__all__ = ["type_t"]
