@@ -1,11 +1,18 @@
+# Copyright (c) Streamlit Inc. (2018-2022) Snowflake Inc. (2022-2026)
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
 
-"""
-Module to expose more detailed version info for the installed `numpy`
-"""
-version = "2.5.5"
-__version__ = version
-full_version = version
+from importlib.metadata import version as _version
+from typing import Final
 
-git_revision = "afcbc6d21a88a7b59c5bfe115198e24ed51b3dae"
-release = 'dev' not in version and '+' not in version
-short_version = version.split("+")[0]
+STREAMLIT_VERSION_STRING: Final[str] = _version("streamlit")
