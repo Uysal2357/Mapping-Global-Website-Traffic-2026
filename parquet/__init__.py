@@ -15,10 +15,6 @@
 # specific language governing permissions and limitations
 # under the License.
 
-import pytest
+# flake8: noqa
 
-# Marks all of the tests in this module
-# Ignore these with pytest ... -m 'not parquet'
-pytestmark = [
-    pytest.mark.parquet,
-]
+from .core import *
