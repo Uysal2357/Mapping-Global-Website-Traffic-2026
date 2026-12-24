@@ -1,19 +1,10 @@
-# This file is dual licensed under the terms of the Apache License, Version
-# 2.0, and the BSD License. See the LICENSE file in the root of this repository
-# for complete details.
 from __future__ import annotations
-
-__lazy_modules__ = {
-    "collections.abc",
-    f"{__spec__.parent}.errors",
-    f"{__spec__.parent}.requirements",
-}
 
 import re
 from collections.abc import Mapping, Sequence
 
 from .errors import _ErrorCollector
-from .requirements import InvalidRequirement, Requirement
+from .requirements import Requirement
 
 __all__ = [
     "CyclicDependencyGroup",
@@ -37,16 +28,12 @@ def __dir__() -> list[str]:
 class DuplicateGroupNames(ValueError):
     """
     The same dependency groups were defined twice, with different non-normalized names.
-
-    .. versionadded:: 26.1
     """
 
 
 class CyclicDependencyGroup(ValueError):
     """
     The dependency group includes form a cycle.
-
-    .. versionadded:: 26.1
     """
 
     def __init__(self, requested_group: str, group: str, include_group: str) -> None:
@@ -63,10 +50,6 @@ class CyclicDependencyGroup(ValueError):
             f"{requested_group}: {reason}"
         )
 
-    # Support pickling; ``args`` does not match ``__init__``'s signature.
-    def __reduce__(self) -> tuple[type[CyclicDependencyGroup], tuple[str, str, str]]:
-        return (self.__class__, (self.requested_group, self.group, self.include_group))
-
 
 # in the PEP 735 spec, the tables in dependency group lists were described as
 # "Dependency Object Specifiers", but the only defined type of object was a
@@ -75,8 +58,6 @@ class InvalidDependencyGroupObject(ValueError):
     """
     A member of a dependency group was identified as a dict, but was not in a valid
     format.
-
-    .. versionadded:: 26.1
     """
 
 
@@ -86,12 +67,6 @@ class InvalidDependencyGroupObject(ValueError):
 
 
 class DependencyGroupInclude:
-    """
-    A reference to another dependency group by name.
-
-    .. versionadded:: 26.1
-    """
-
     __slots__ = ("include_group",)
 
     def __init__(self, include_group: str) -> None:
@@ -116,8 +91,6 @@ class DependencyGroupResolver:
 
     :param dependency_groups: A mapping, as provided via pyproject
         ``[dependency-groups]``.
-
-    .. versionadded:: 26.1
     """
 
     def __init__(
@@ -132,6 +105,8 @@ class DependencyGroupResolver:
         self._parsed_groups: dict[
             str, tuple[Requirement | DependencyGroupInclude, ...]
         ] = {}
+        # a map of group names to their ancestors, used for cycle detection
+        self._include_graph_ancestors: dict[str, tuple[str, ...]] = {}
         # a cache of completed resolutions to Requirement lists
         self._resolve_cache: dict[str, tuple[Requirement, ...]] = {}
 
@@ -159,62 +134,67 @@ class DependencyGroupResolver:
         """
         group = _normalize_name(group)
 
-        if group not in self._resolve_cache:
-            with _ErrorCollector().on_exit(
-                f"[dependency-groups] data for {group!r} was malformed"
-            ) as errors:
-                self._validate(group, group, [], set(), errors)
+        with _ErrorCollector().on_exit(
+            f"[dependency-groups] data for {group!r} was malformed"
+        ) as errors:
+            return self._resolve(group, group, errors)
 
-        return self._resolve(group)
-
-    def _validate(
-        self,
-        group: str,
-        requested_group: str,
-        stack: list[str],
-        visited: set[str],
-        errors: _ErrorCollector,
-    ) -> None:
+    def _resolve(
+        self, group: str, requested_group: str, errors: _ErrorCollector
+    ) -> tuple[Requirement, ...]:
         """
-        Parse every group reachable from ``group`` exactly once and record parse
-        errors and include cycles in ``errors``.
-
-        :param group: The normalized name of the group to validate.
-        :param requested_group: The group which was used in the original, user-facing
-            request.
-        :param stack: The groups on the current include path.
-        :param visited: The groups which were already validated in this call.
-        :param errors: An error collector in active use.
-        """
-        visited.add(group)
-        stack.append(group)
-        for item in self._parse_group(group, errors):
-            if isinstance(item, DependencyGroupInclude):
-                include_group = _normalize_name(item.include_group)
-                if include_group in stack:
-                    errors.error(
-                        CyclicDependencyGroup(requested_group, group, include_group)
-                    )
-                elif include_group not in visited:
-                    self._validate(
-                        include_group, requested_group, stack, visited, errors
-                    )
-        stack.pop()
-
-    def _resolve(self, group: str) -> tuple[Requirement, ...]:
-        """
-        Resolve a group which ``_validate`` accepted, using the cache.
+        This is a helper for cached resolution to strings. It preserves the name of the
+        group which the user initially requested in order to present a clearer error in
+        the event that a cycle is detected.
 
         :param group: The normalized name of the group to resolve.
+        :param requested_group: The group which was used in the original, user-facing
+            request.
         """
-        if group not in self._resolve_cache:
-            resolved: list[Requirement] = []
-            for item in self._parsed_groups[group]:
-                if isinstance(item, Requirement):
-                    resolved.append(item)
+        if group in self._resolve_cache:
+            return self._resolve_cache[group]
+
+        parsed = self._parse_group(group, errors)
+
+        resolved_group = []
+
+        for item in parsed:
+            if isinstance(item, Requirement):
+                resolved_group.append(item)
+            elif isinstance(item, DependencyGroupInclude):
+                include_group = _normalize_name(item.include_group)
+
+                # if a group is cyclic, record the error
+                # otherwise, follow the include_group reference
+                #
+                # this allows us to examine all includes in a group, even in the
+                # presence of errors
+                if include_group in self._include_graph_ancestors.get(group, ()):
+                    errors.error(
+                        CyclicDependencyGroup(
+                            requested_group, group, item.include_group
+                        )
+                    )
                 else:
-                    resolved.extend(self._resolve(_normalize_name(item.include_group)))
-            self._resolve_cache[group] = tuple(resolved)
+                    self._include_graph_ancestors[include_group] = (
+                        *self._include_graph_ancestors.get(group, ()),
+                        group,
+                    )
+                    resolved_group.extend(
+                        self._resolve(include_group, requested_group, errors)
+                    )
+            else:  # pragma: no cover
+                raise NotImplementedError(
+                    f"Invalid dependency group item after parse: {item}"
+                )
+
+        # in the event that errors were detected, present the group as empty and do not
+        # cache the result
+        # this ensures that repeated access to a cyclic group will raise multiple errors
+        if errors.errors:
+            return ()
+
+        self._resolve_cache[group] = tuple(resolved_group)
         return self._resolve_cache[group]
 
     def _parse_group(
@@ -244,14 +224,12 @@ class DependencyGroupResolver:
             return ()
 
         elements: list[Requirement | DependencyGroupInclude] = []
-        error_count_before_parse = len(errors.errors)
         for item in raw_group:
             if isinstance(item, str):
                 # packaging.requirements.Requirement parsing ensures that this is a
-                # valid PEP 508 Dependency Specifier. Collect InvalidRequirement
-                # if it throws that.
-                with errors.collect(InvalidRequirement):
-                    elements.append(Requirement(item))
+                # valid PEP 508 Dependency Specifier
+                # raises InvalidRequirement on failure
+                elements.append(Requirement(item))
             elif isinstance(item, Mapping):
                 if tuple(item.keys()) != ("include-group",):
                     errors.error(
@@ -261,25 +239,12 @@ class DependencyGroupResolver:
                     )
                 else:
                     include_group = item["include-group"]
-                    if not isinstance(include_group, str):
-                        msg = (
-                            "Dependency group include-group value is not a string: "
-                            f"{item!r}"
-                        )
-                        errors.error(TypeError(msg))
-                    else:
-                        elements.append(
-                            DependencyGroupInclude(include_group=include_group)
-                        )
+                    elements.append(DependencyGroupInclude(include_group=include_group))
             else:
                 errors.error(TypeError(f"Invalid dependency group item: {item!r}"))
 
-        # Return valid includes for validation even if other items failed.
-        # Cache only complete, successful parses.
-        parsed = tuple(elements)
-        if len(errors.errors) == error_count_before_parse:
-            self._parsed_groups[group] = parsed
-        return parsed
+        self._parsed_groups[group] = tuple(elements)
+        return self._parsed_groups[group]
 
 
 # --------------------
@@ -296,8 +261,6 @@ def resolve_dependency_groups(
     :param dependency_groups: the parsed contents of the ``[dependency-groups]`` table
         from ``pyproject.toml``
     :param groups: the name of the group(s) to resolve
-
-    .. versionadded:: 26.1
     """
     resolver = DependencyGroupResolver(dependency_groups)
     return tuple(str(r) for group in groups for r in resolver.resolve(group))

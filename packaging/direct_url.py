@@ -1,19 +1,14 @@
 from __future__ import annotations
 
-__lazy_modules__ = {"collections.abc", "urllib.parse"}
-
 import dataclasses
 import re
 import urllib.parse
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Protocol, TypeVar
 
-from ._structures import dict_state_pickle_compat
-
 if TYPE_CHECKING:  # pragma: no cover
     import sys
     from collections.abc import Collection
-    from urllib.parse import SplitResult
 
     if sys.version_info >= (3, 11):
         from typing import Self
@@ -88,7 +83,7 @@ _PEP610_USER_PASS_ENV_VARS_REGEX = re.compile(
 def _strip_auth_from_netloc(netloc: str, safe_user_passwords: Collection[str]) -> str:
     if "@" not in netloc:
         return netloc
-    user_pass, netloc_no_user_pass = netloc.rsplit("@", 1)
+    user_pass, netloc_no_user_pass = netloc.split("@", 1)
     if user_pass in safe_user_passwords:
         return netloc
     if _PEP610_USER_PASS_ENV_VARS_REGEX.match(user_pass):
@@ -114,15 +109,8 @@ def _strip_url(url: str, safe_user_passwords: Collection[str]) -> str:
     )
 
 
-def _file_url_has_absolute_path(parsed_url: SplitResult) -> bool:
-    return parsed_url.path.startswith("/")
-
-
 class DirectUrlValidationError(Exception):
-    """Raised when input data is not spec-compliant.
-
-    .. versionadded:: 26.1
-    """
+    """Raised when when input data is not spec-compliant."""
 
     context: str | None = None
     message: str
@@ -156,14 +144,22 @@ class _DirectUrlRequiredKeyError(DirectUrlValidationError):
         super().__init__("Missing required value", context=key)
 
 
-@dict_state_pickle_compat
-@dataclasses.dataclass(frozen=True, kw_only=True, slots=True)
+@dataclasses.dataclass(frozen=True, init=False)
 class VcsInfo:
-    """The version control information of a :class:`DirectUrl`."""
-
     vcs: str
     commit_id: str
     requested_revision: str | None = None
+
+    def __init__(
+        self,
+        *,
+        vcs: str,
+        commit_id: str,
+        requested_revision: str | None = None,
+    ) -> None:
+        object.__setattr__(self, "vcs", vcs)
+        object.__setattr__(self, "commit_id", commit_id)
+        object.__setattr__(self, "requested_revision", requested_revision)
 
     @classmethod
     def _from_dict(cls, d: Mapping[str, Any]) -> Self:
@@ -175,12 +171,16 @@ class VcsInfo:
         )
 
 
-@dict_state_pickle_compat
-@dataclasses.dataclass(frozen=True, kw_only=True, slots=True)
+@dataclasses.dataclass(frozen=True, init=False)
 class ArchiveInfo:
-    """The archive information of a :class:`DirectUrl`."""
-
     hashes: Mapping[str, str] | None = None
+
+    def __init__(
+        self,
+        *,
+        hashes: Mapping[str, str] | None = None,
+    ) -> None:
+        object.__setattr__(self, "hashes", hashes)
 
     @classmethod
     def _from_dict(cls, d: Mapping[str, Any]) -> Self:
@@ -217,12 +217,16 @@ class ArchiveInfo:
         return cls(hashes=hashes)
 
 
-@dict_state_pickle_compat
-@dataclasses.dataclass(frozen=True, kw_only=True, slots=True)
+@dataclasses.dataclass(frozen=True, init=False)
 class DirInfo:
-    """The local directory information of a :class:`DirectUrl`."""
-
     editable: bool | None = None
+
+    def __init__(
+        self,
+        *,
+        editable: bool | None = None,
+    ) -> None:
+        object.__setattr__(self, "editable", editable)
 
     @classmethod
     def _from_dict(cls, d: Mapping[str, Any]) -> Self:
@@ -231,19 +235,30 @@ class DirInfo:
         )
 
 
-@dict_state_pickle_compat
-@dataclasses.dataclass(frozen=True, kw_only=True, slots=True)
+@dataclasses.dataclass(frozen=True, init=False)
 class DirectUrl:
-    """A class representing a direct URL.
-
-    .. versionadded:: 26.1
-    """
+    """A class representing a direct URL."""
 
     url: str
     archive_info: ArchiveInfo | None = None
     vcs_info: VcsInfo | None = None
     dir_info: DirInfo | None = None
     subdirectory: str | None = None  # XXX Path or str?
+
+    def __init__(
+        self,
+        *,
+        url: str,
+        archive_info: ArchiveInfo | None = None,
+        vcs_info: VcsInfo | None = None,
+        dir_info: DirInfo | None = None,
+        subdirectory: str | None = None,
+    ) -> None:
+        object.__setattr__(self, "url", url)
+        object.__setattr__(self, "archive_info", archive_info)
+        object.__setattr__(self, "vcs_info", vcs_info)
+        object.__setattr__(self, "dir_info", dir_info)
+        object.__setattr__(self, "subdirectory", subdirectory)
 
     @classmethod
     def _from_dict(cls, d: Mapping[str, Any]) -> Self:
@@ -262,18 +277,11 @@ class DirectUrl:
             raise DirectUrlValidationError(
                 "Exactly one of vcs_info, archive_info, dir_info must be present"
             )
-        if direct_url.dir_info is not None:
-            parsed_url = urllib.parse.urlsplit(direct_url.url)
-            if parsed_url.scheme != "file":
-                raise DirectUrlValidationError(
-                    "URL scheme must be file:// when dir_info is present",
-                    context="url",
-                )
-            if not _file_url_has_absolute_path(parsed_url):
-                raise DirectUrlValidationError(
-                    "File URL must be absolute when dir_info is present",
-                    context="url",
-                )
+        if direct_url.dir_info is not None and not direct_url.url.startswith("file://"):
+            raise DirectUrlValidationError(
+                "URL scheme must be file:// when dir_info is present",
+                context="url",
+            )
         # XXX subdirectory must be relative, can we, should we validate that here?
         return direct_url
 
