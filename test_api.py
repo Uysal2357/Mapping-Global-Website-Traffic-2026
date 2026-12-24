@@ -1,668 +1,270 @@
-import sys
-
-import pytest
+import inspect
+import pydoc
 
 import numpy as np
-import numpy._core.umath as ncu
-from numpy._core._rational_tests import rational, rational2
-from numpy.lib import stride_tricks
-from numpy.testing import (
-    HAS_REFCOUNT,
-    assert_,
-    assert_array_equal,
-    assert_equal,
-    assert_raises,
-)
-
-
-def test_array_array():
-    tobj = type(object)
-    ones11 = np.ones((1, 1), np.float64)
-    tndarray = type(ones11)
-    # Test is_ndarray
-    assert_equal(np.array(ones11, dtype=np.float64), ones11)
-    if HAS_REFCOUNT:
-        old_refcount = sys.getrefcount(tndarray)
-        np.array(ones11)
-        assert_equal(old_refcount, sys.getrefcount(tndarray))
-
-    # test None
-    assert_equal(np.array(None, dtype=np.float64),
-                 np.array(np.nan, dtype=np.float64))
-    if HAS_REFCOUNT:
-        old_refcount = sys.getrefcount(tobj)
-        np.array(None, dtype=np.float64)
-        assert_equal(old_refcount, sys.getrefcount(tobj))
-
-    # test scalar
-    assert_equal(np.array(1.0, dtype=np.float64),
-                 np.ones((), dtype=np.float64))
-    if HAS_REFCOUNT:
-        old_refcount = sys.getrefcount(np.float64)
-        np.array(np.array(1.0, dtype=np.float64), dtype=np.float64)
-        assert_equal(old_refcount, sys.getrefcount(np.float64))
-
-    # test string
-    S2 = np.dtype((bytes, 2))
-    S3 = np.dtype((bytes, 3))
-    S5 = np.dtype((bytes, 5))
-    assert_equal(np.array(b"1.0", dtype=np.float64),
-                 np.ones((), dtype=np.float64))
-    assert_equal(np.array(b"1.0").dtype, S3)
-    assert_equal(np.array(b"1.0", dtype=bytes).dtype, S3)
-    assert_equal(np.array(b"1.0", dtype=S2), np.array(b"1."))
-    assert_equal(np.array(b"1", dtype=S5), np.ones((), dtype=S5))
-
-    # test string
-    U2 = np.dtype((str, 2))
-    U3 = np.dtype((str, 3))
-    U5 = np.dtype((str, 5))
-    assert_equal(np.array("1.0", dtype=np.float64),
-                 np.ones((), dtype=np.float64))
-    assert_equal(np.array("1.0").dtype, U3)
-    assert_equal(np.array("1.0", dtype=str).dtype, U3)
-    assert_equal(np.array("1.0", dtype=U2), np.array("1."))
-    assert_equal(np.array("1", dtype=U5), np.ones((), dtype=U5))
-
-    builtins = getattr(__builtins__, '__dict__', __builtins__)
-    assert_(hasattr(builtins, 'get'))
-
-    # test memoryview
-    dat = np.array(memoryview(b'1.0'), dtype=np.float64)
-    assert_equal(dat, [49.0, 46.0, 48.0])
-    assert_(dat.dtype.type is np.float64)
-
-    dat = np.array(memoryview(b'1.0'))
-    assert_equal(dat, [49, 46, 48])
-    assert_(dat.dtype.type is np.uint8)
-
-    # test array interface
-    a = np.array(100.0, dtype=np.float64)
-    o = type("o", (object,),
-             {"__array_interface__": a.__array_interface__})
-    assert_equal(np.array(o, dtype=np.float64), a)
-
-    # test array_struct interface
-    a = np.array([(1, 4.0, 'Hello'), (2, 6.0, 'World')],
-                 dtype=[('f0', int), ('f1', float), ('f2', str)])
-    o = type("o", (object,),
-             {"__array_struct__": a.__array_struct__})
-    # wasn't what I expected... is np.array(o) supposed to equal a ?
-    # instead we get an array([...], dtype=">V18")
-    assert_equal(bytes(np.array(o).data), bytes(a.data))
-
-    # test __array__
-    def custom__array__(self, dtype=None, copy=None):
-        return np.array(100.0, dtype=dtype, copy=copy)
-
-    o = type("o", (object,), {"__array__": custom__array__})()
-    assert_equal(np.array(o, dtype=np.float64), np.array(100.0, np.float64))
-
-    # test recursion
-    nested = 1.5
-    for i in range(ncu.MAXDIMS):
-        nested = [nested]
-
-    # no error
-    np.array(nested)
-
-    # Exceeds recursion limit
-    assert_raises(ValueError, np.array, [nested], dtype=np.float64)
-
-    # Try with lists...
-    # float32
-    assert_equal(np.array([None] * 10, dtype=np.float32),
-                 np.full((10,), np.nan, dtype=np.float32))
-    assert_equal(np.array([[None]] * 10, dtype=np.float32),
-                 np.full((10, 1), np.nan, dtype=np.float32))
-    assert_equal(np.array([[None] * 10], dtype=np.float32),
-                 np.full((1, 10), np.nan, dtype=np.float32))
-    assert_equal(np.array([[None] * 10] * 10, dtype=np.float32),
-                 np.full((10, 10), np.nan, dtype=np.float32))
-    # float64
-    assert_equal(np.array([None] * 10, dtype=np.float64),
-                 np.full((10,), np.nan, dtype=np.float64))
-    assert_equal(np.array([[None]] * 10, dtype=np.float64),
-                 np.full((10, 1), np.nan, dtype=np.float64))
-    assert_equal(np.array([[None] * 10], dtype=np.float64),
-                 np.full((1, 10), np.nan, dtype=np.float64))
-    assert_equal(np.array([[None] * 10] * 10, dtype=np.float64),
-                 np.full((10, 10), np.nan, dtype=np.float64))
-
-    assert_equal(np.array([1.0] * 10, dtype=np.float64),
-                 np.ones((10,), dtype=np.float64))
-    assert_equal(np.array([[1.0]] * 10, dtype=np.float64),
-                 np.ones((10, 1), dtype=np.float64))
-    assert_equal(np.array([[1.0] * 10], dtype=np.float64),
-                 np.ones((1, 10), dtype=np.float64))
-    assert_equal(np.array([[1.0] * 10] * 10, dtype=np.float64),
-                 np.ones((10, 10), dtype=np.float64))
-
-    # Try with tuples
-    assert_equal(np.array((None,) * 10, dtype=np.float64),
-                 np.full((10,), np.nan, dtype=np.float64))
-    assert_equal(np.array([(None,)] * 10, dtype=np.float64),
-                 np.full((10, 1), np.nan, dtype=np.float64))
-    assert_equal(np.array([(None,) * 10], dtype=np.float64),
-                 np.full((1, 10), np.nan, dtype=np.float64))
-    assert_equal(np.array([(None,) * 10] * 10, dtype=np.float64),
-                 np.full((10, 10), np.nan, dtype=np.float64))
-
-    assert_equal(np.array((1.0,) * 10, dtype=np.float64),
-                 np.ones((10,), dtype=np.float64))
-    assert_equal(np.array([(1.0,)] * 10, dtype=np.float64),
-                 np.ones((10, 1), dtype=np.float64))
-    assert_equal(np.array([(1.0,) * 10], dtype=np.float64),
-                 np.ones((1, 10), dtype=np.float64))
-    assert_equal(np.array([(1.0,) * 10] * 10, dtype=np.float64),
-                 np.ones((10, 10), dtype=np.float64))
-
-
-@pytest.mark.skipif(not HAS_REFCOUNT, reason="Python lacks refcounts")
-def test___array___refcount():
-    class MyArray:
-        def __init__(self, dtype):
-            self.val = np.array(-1, dtype=dtype)
-
-        def __array__(self, dtype=None, copy=None):
-            return self.val.__array__(dtype=dtype, copy=copy)
-
-    # test all possible scenarios:
-    # dtype(none | same | different) x copy(true | false | none)
-    dt = np.dtype(np.int32)
-    old_refcount = sys.getrefcount(dt)
-    np.array(MyArray(dt))
-    assert_equal(old_refcount, sys.getrefcount(dt))
-    np.array(MyArray(dt), dtype=dt)
-    assert_equal(old_refcount, sys.getrefcount(dt))
-    np.array(MyArray(dt), copy=None)
-    assert_equal(old_refcount, sys.getrefcount(dt))
-    np.array(MyArray(dt), dtype=dt, copy=None)
-    assert_equal(old_refcount, sys.getrefcount(dt))
-    dt2 = np.dtype(np.int16)
-    old_refcount2 = sys.getrefcount(dt2)
-    np.array(MyArray(dt), dtype=dt2)
-    assert_equal(old_refcount2, sys.getrefcount(dt2))
-    np.array(MyArray(dt), dtype=dt2, copy=None)
-    assert_equal(old_refcount2, sys.getrefcount(dt2))
-    with pytest.raises(ValueError):
-        np.array(MyArray(dt), dtype=dt2, copy=False)
-    assert_equal(old_refcount2, sys.getrefcount(dt2))
-
-
-@pytest.mark.parametrize("rat_cls", [rational, rational2])
-@pytest.mark.parametrize("array", [True, False])
-def test_array_impossible_casts(array, rat_cls):
-    # All builtin types can be forcibly cast, at least theoretically,
-    # but user dtypes cannot necessarily.
-    rt = rat_cls(1, 2)
-    if array:
-        rt = np.array(rt)
-    with assert_raises(TypeError):
-        np.array(rt, dtype="M8")
-
-
-def test_array_astype():
-    a = np.arange(6, dtype='f4').reshape(2, 3)
-    # Default behavior: allows unsafe casts, keeps memory layout,
-    #                   always copies.
-    b = a.astype('i4')
-    assert_equal(a, b)
-    assert_equal(b.dtype, np.dtype('i4'))
-    assert_equal(a.strides, b.strides)
-    b = a.T.astype('i4')
-    assert_equal(a.T, b)
-    assert_equal(b.dtype, np.dtype('i4'))
-    assert_equal(a.T.strides, b.strides)
-    b = a.astype('f4')
-    assert_equal(a, b)
-    assert_(not (a is b))
-
-    # copy=False parameter skips a copy
-    b = a.astype('f4', copy=False)
-    assert_(a is b)
-
-    # order parameter allows overriding of the memory layout,
-    # forcing a copy if the layout is wrong
-    b = a.astype('f4', order='F', copy=False)
-    assert_equal(a, b)
-    assert_(not (a is b))
-    assert_(b.flags.f_contiguous)
-
-    b = a.astype('f4', order='C', copy=False)
-    assert_equal(a, b)
-    assert_(a is b)
-    assert_(b.flags.c_contiguous)
-
-    # casting parameter allows catching bad casts
-    b = a.astype('c8', casting='safe')
-    assert_equal(a, b)
-    assert_equal(b.dtype, np.dtype('c8'))
-
-    assert_raises(TypeError, a.astype, 'i4', casting='safe')
-
-    # subok=False passes through a non-subclassed array
-    b = a.astype('f4', subok=0, copy=False)
-    assert_(a is b)
-
-    class MyNDArray(np.ndarray):
-        pass
-
-    a = np.array([[0, 1, 2], [3, 4, 5]], dtype='f4').view(MyNDArray)
-
-    # subok=True passes through a subclass
-    b = a.astype('f4', subok=True, copy=False)
-    assert_(a is b)
-
-    # subok=True is default, and creates a subtype on a cast
-    b = a.astype('i4', copy=False)
-    assert_equal(a, b)
-    assert_equal(type(b), MyNDArray)
-
-    # subok=False never returns a subclass
-    b = a.astype('f4', subok=False, copy=False)
-    assert_equal(a, b)
-    assert_(not (a is b))
-    assert_(type(b) is not MyNDArray)
-
-    # Make sure converting from string object to fixed length string
-    # does not truncate.
-    a = np.array([b'a' * 100], dtype='O')
-    b = a.astype('S')
-    assert_equal(a, b)
-    assert_equal(b.dtype, np.dtype('S100'))
-    a = np.array(['a' * 100], dtype='O')
-    b = a.astype('U')
-    assert_equal(a, b)
-    assert_equal(b.dtype, np.dtype('U100'))
-
-    # Same test as above but for strings shorter than 64 characters
-    a = np.array([b'a' * 10], dtype='O')
-    b = a.astype('S')
-    assert_equal(a, b)
-    assert_equal(b.dtype, np.dtype('S10'))
-    a = np.array(['a' * 10], dtype='O')
-    b = a.astype('U')
-    assert_equal(a, b)
-    assert_equal(b.dtype, np.dtype('U10'))
-
-    a = np.array(123456789012345678901234567890, dtype='O').astype('S')
-    assert_array_equal(a, np.array(b'1234567890' * 3, dtype='S30'))
-    a = np.array(123456789012345678901234567890, dtype='O').astype('U')
-    assert_array_equal(a, np.array('1234567890' * 3, dtype='U30'))
-
-    a = np.array([123456789012345678901234567890], dtype='O').astype('S')
-    assert_array_equal(a, np.array(b'1234567890' * 3, dtype='S30'))
-    a = np.array([123456789012345678901234567890], dtype='O').astype('U')
-    assert_array_equal(a, np.array('1234567890' * 3, dtype='U30'))
-
-    a = np.array(123456789012345678901234567890, dtype='S')
-    assert_array_equal(a, np.array(b'1234567890' * 3, dtype='S30'))
-    a = np.array(123456789012345678901234567890, dtype='U')
-    assert_array_equal(a, np.array('1234567890' * 3, dtype='U30'))
-
-    a = np.array('a\u0140', dtype='U')
-    b = np.ndarray(buffer=a, dtype='uint32', shape=2)
-    assert_(b.size == 2)
-
-    a = np.array([1000], dtype='i4')
-    assert_raises(TypeError, a.astype, 'S1', casting='safe')
-
-    a = np.array(1000, dtype='i4')
-    assert_raises(TypeError, a.astype, 'U1', casting='safe')
-
-    # gh-24023
-    assert_raises(TypeError, a.astype)
-
-@pytest.mark.parametrize("dt", ["S", "U"])
-def test_array_astype_to_string_discovery_empty(dt):
-    # See also gh-19085
-    arr = np.array([""], dtype=object)
-    # Note, the itemsize is the `0 -> 1` logic, which should change.
-    # The important part the test is rather that it does not error.
-    assert arr.astype(dt).dtype.itemsize == np.dtype(f"{dt}1").itemsize
-
-    # check the same thing for `np.can_cast` (since it accepts arrays)
-    assert np.can_cast(arr, dt, casting="unsafe")
-    assert not np.can_cast(arr, dt, casting="same_kind")
-    # as well as for the object as a descriptor:
-    assert np.can_cast("O", dt, casting="unsafe")
-
-@pytest.mark.parametrize("dt", ["d", "f", "S13", "U32"])
-def test_array_astype_to_void(dt):
-    dt = np.dtype(dt)
-    arr = np.array([], dtype=dt)
-    assert arr.astype("V").dtype.itemsize == dt.itemsize
-
-def test_object_array_astype_to_void():
-    # This is different to `test_array_astype_to_void` as object arrays
-    # are inspected.  The default void is "V8" (8 is the length of double)
-    arr = np.array([], dtype="O").astype("V")
-    assert arr.dtype == "V8"
-
-@pytest.mark.parametrize("t",
-    np._core.sctypes['uint'] +
-    np._core.sctypes['int'] +
-    np._core.sctypes['float']
-)
-def test_array_astype_warning(t):
-    # test ComplexWarning when casting from complex to float or int
-    a = np.array(10, dtype=np.complex128)
-    pytest.warns(np.exceptions.ComplexWarning, a.astype, t)
-
-@pytest.mark.parametrize(["dtype", "out_dtype"],
-        [(np.bytes_, np.bool),
-         (np.str_, np.bool),
-         (np.dtype("S10,S9"), np.dtype("?,?")),
-         # The following also checks unaligned unicode access:
-         (np.dtype("S7,U9"), np.dtype("?,?"))])
-def test_string_to_boolean_cast(dtype, out_dtype):
-    # Only the last two (empty) strings are falsy (the `\0` is stripped):
-    arr = np.array(
-            ["10", "10\0\0\0", "0\0\0", "0", "False", " ", "", "\0"],
-            dtype=dtype)
-    expected = np.array(
-            [True, True, True, True, True, True, False, False],
-            dtype=out_dtype)
-    assert_array_equal(arr.astype(out_dtype), expected)
-    # As it's similar, check that nonzero behaves the same (structs are
-    # nonzero if all entries are)
-    assert_array_equal(np.nonzero(arr), np.nonzero(expected))
-
-@pytest.mark.parametrize("str_type", [str, bytes, np.str_])
-@pytest.mark.parametrize("scalar_type",
-        [np.complex64, np.complex128, np.clongdouble])
-def test_string_to_complex_cast(str_type, scalar_type):
-    value = scalar_type(b"1+3j")
-    assert scalar_type(value) == 1 + 3j
-    assert np.array([value], dtype=object).astype(scalar_type)[()] == 1 + 3j
-    assert np.array(value).astype(scalar_type)[()] == 1 + 3j
-    arr = np.zeros(1, dtype=scalar_type)
-    arr[0] = value
-    assert arr[0] == 1 + 3j
-
-@pytest.mark.parametrize("dtype", np.typecodes["AllFloat"])
-def test_none_to_nan_cast(dtype):
-    # Note that at the time of writing this test, the scalar constructors
-    # reject None
-    arr = np.zeros(1, dtype=dtype)
-    arr[0] = None
-    assert np.isnan(arr)[0]
-    assert np.isnan(np.array(None, dtype=dtype))[()]
-    assert np.isnan(np.array([None], dtype=dtype))[0]
-    assert np.isnan(np.array(None).astype(dtype))[()]
-
-def test_copyto_fromscalar():
-    a = np.arange(6, dtype='f4').reshape(2, 3)
-
-    # Simple copy
-    np.copyto(a, 1.5)
-    assert_equal(a, 1.5)
-    np.copyto(a.T, 2.5)
-    assert_equal(a, 2.5)
-
-    # Where-masked copy
-    mask = np.array([[0, 1, 0], [0, 0, 1]], dtype='?')
-    np.copyto(a, 3.5, where=mask)
-    assert_equal(a, [[2.5, 3.5, 2.5], [2.5, 2.5, 3.5]])
-    mask = np.array([[0, 1], [1, 1], [1, 0]], dtype='?')
-    np.copyto(a.T, 4.5, where=mask)
-    assert_equal(a, [[2.5, 4.5, 4.5], [4.5, 4.5, 3.5]])
-
-def test_copyto():
-    a = np.arange(6, dtype='i4').reshape(2, 3)
-
-    # Simple copy
-    np.copyto(a, [[3, 1, 5], [6, 2, 1]])
-    assert_equal(a, [[3, 1, 5], [6, 2, 1]])
-
-    # Overlapping copy should work
-    np.copyto(a[:, :2], a[::-1, 1::-1])
-    assert_equal(a, [[2, 6, 5], [1, 3, 1]])
-
-    # Defaults to 'same_kind' casting
-    assert_raises(TypeError, np.copyto, a, 1.5)
-
-    # Force a copy with 'unsafe' casting, truncating 1.5 to 1
-    np.copyto(a, 1.5, casting='unsafe')
-    assert_equal(a, 1)
-
-    # Copying with a mask
-    np.copyto(a, 3, where=[True, False, True])
-    assert_equal(a, [[3, 1, 3], [3, 1, 3]])
-
-    # Casting rule still applies with a mask
-    assert_raises(TypeError, np.copyto, a, 3.5, where=[True, False, True])
-
-    # Lists of integer 0's and 1's is ok too
-    np.copyto(a, 4.0, casting='unsafe', where=[[0, 1, 1], [1, 0, 0]])
-    assert_equal(a, [[3, 4, 4], [4, 1, 3]])
-
-    # Overlapping copy with mask should work
-    np.copyto(a[:, :2], a[::-1, 1::-1], where=[[0, 1], [1, 1]])
-    assert_equal(a, [[3, 4, 4], [4, 3, 3]])
-
-    # 'dst' must be an array
-    assert_raises(TypeError, np.copyto, [1, 2, 3], [2, 3, 4])
-
-
-def test_copyto_overlapping_where_false_no_leak():
-    # gh-31968: overlapping copyto with scalar where=False used to leak the
-    # overlap temp (missing Py_DECREF on the early-return path). No refcount
-    # assertion is made here; a leak sanitizer build is expected to catch
-    # the regression.
-    a = np.arange(36, dtype=object).reshape(6, 6)
-    original = a.copy()
-    np.copyto(a, a[::-1, :], where=False)
-    # where=False must write nothing
-    assert_array_equal(a, original)
-
-
-def test_copyto_cast_safety():
-    with pytest.raises(TypeError):
-        np.copyto(np.arange(3), 3., casting="safe")
-
-    # Can put integer and float scalars safely (and equiv):
-    np.copyto(np.arange(3), 3, casting="equiv")
-    np.copyto(np.arange(3.), 3., casting="equiv")
-    # And also with less precision safely:
-    np.copyto(np.arange(3, dtype="uint8"), 3, casting="safe")
-    np.copyto(np.arange(3., dtype="float32"), 3., casting="safe")
-
-    # But not equiv:
-    with pytest.raises(TypeError):
-        np.copyto(np.arange(3, dtype="uint8"), 3, casting="equiv")
-
-    with pytest.raises(TypeError):
-        np.copyto(np.arange(3., dtype="float32"), 3., casting="equiv")
-
-    # As a special thing, object is equiv currently:
-    np.copyto(np.arange(3, dtype=object), 3, casting="equiv")
-
-    # The following raises an overflow error/gives a warning but not
-    # type error (due to casting), though:
-    with pytest.raises(OverflowError):
-        np.copyto(np.arange(3), 2**80, casting="safe")
-
-    with pytest.warns(RuntimeWarning):
-        np.copyto(np.arange(3, dtype=np.float32), 2e300, casting="safe")
-
-
-def test_copyto_permute():
-    # test explicit overflow case
-    pad = 500
-    l = [True] * pad + [True, True, True, True]
-    r = np.zeros(len(l) - pad)
-    d = np.ones(len(l) - pad)
-    mask = np.array(l)[pad:]
-    np.copyto(r, d, where=mask[::-1])
-
-    # test all permutation of possible masks, 9 should be sufficient for
-    # current 4 byte unrolled code
-    power = 9
-    d = np.ones(power)
-    for i in range(2**power):
-        r = np.zeros(power)
-        l = [(i & x) != 0 for x in range(power)]
-        mask = np.array(l)
-        np.copyto(r, d, where=mask)
-        assert_array_equal(r == 1, l)
-        assert_equal(r.sum(), sum(l))
-
-        r = np.zeros(power)
-        np.copyto(r, d, where=mask[::-1])
-        assert_array_equal(r == 1, l[::-1])
-        assert_equal(r.sum(), sum(l))
-
-        r = np.zeros(power)
-        np.copyto(r[::2], d[::2], where=mask[::2])
-        assert_array_equal(r[::2] == 1, l[::2])
-        assert_equal(r[::2].sum(), sum(l[::2]))
-
-        r = np.zeros(power)
-        np.copyto(r[::2], d[::2], where=mask[::-2])
-        assert_array_equal(r[::2] == 1, l[::-2])
-        assert_equal(r[::2].sum(), sum(l[::-2]))
-
-        for c in [0xFF, 0x7F, 0x02, 0x10]:
-            r = np.zeros(power)
-            mask = np.array(l)
-            imask = np.array(l).view(np.uint8)
-            imask[mask != 0] = c
-            np.copyto(r, d, where=mask)
-            assert_array_equal(r == 1, l)
-            assert_equal(r.sum(), sum(l))
-
-    r = np.zeros(power)
-    np.copyto(r, d, where=True)
-    assert_equal(r.sum(), r.size)
-    r = np.ones(power)
-    d = np.zeros(power)
-    np.copyto(r, d, where=False)
-    assert_equal(r.sum(), r.size)
-
-def test_copy_order():
-    a = np.arange(24).reshape(2, 1, 3, 4)
-    b = a.copy(order='F')
-    c = np.arange(24).reshape(2, 1, 4, 3).swapaxes(2, 3)
-
-    def check_copy_result(x, y, ccontig, fcontig, strides=False):
-        assert_(not (x is y))
-        assert_equal(x, y)
-        assert_equal(res.flags.c_contiguous, ccontig)
-        assert_equal(res.flags.f_contiguous, fcontig)
-
-    # Validate the initial state of a, b, and c
-    assert_(a.flags.c_contiguous)
-    assert_(not a.flags.f_contiguous)
-    assert_(not b.flags.c_contiguous)
-    assert_(b.flags.f_contiguous)
-    assert_(not c.flags.c_contiguous)
-    assert_(not c.flags.f_contiguous)
-
-    # Copy with order='C'
-    res = a.copy(order='C')
-    check_copy_result(res, a, ccontig=True, fcontig=False, strides=True)
-    res = b.copy(order='C')
-    check_copy_result(res, b, ccontig=True, fcontig=False, strides=False)
-    res = c.copy(order='C')
-    check_copy_result(res, c, ccontig=True, fcontig=False, strides=False)
-    res = np.copy(a, order='C')
-    check_copy_result(res, a, ccontig=True, fcontig=False, strides=True)
-    res = np.copy(b, order='C')
-    check_copy_result(res, b, ccontig=True, fcontig=False, strides=False)
-    res = np.copy(c, order='C')
-    check_copy_result(res, c, ccontig=True, fcontig=False, strides=False)
-
-    # Copy with order='F'
-    res = a.copy(order='F')
-    check_copy_result(res, a, ccontig=False, fcontig=True, strides=False)
-    res = b.copy(order='F')
-    check_copy_result(res, b, ccontig=False, fcontig=True, strides=True)
-    res = c.copy(order='F')
-    check_copy_result(res, c, ccontig=False, fcontig=True, strides=False)
-    res = np.copy(a, order='F')
-    check_copy_result(res, a, ccontig=False, fcontig=True, strides=False)
-    res = np.copy(b, order='F')
-    check_copy_result(res, b, ccontig=False, fcontig=True, strides=True)
-    res = np.copy(c, order='F')
-    check_copy_result(res, c, ccontig=False, fcontig=True, strides=False)
-
-    # Copy with order='K'
-    res = a.copy(order='K')
-    check_copy_result(res, a, ccontig=True, fcontig=False, strides=True)
-    res = b.copy(order='K')
-    check_copy_result(res, b, ccontig=False, fcontig=True, strides=True)
-    res = c.copy(order='K')
-    check_copy_result(res, c, ccontig=False, fcontig=False, strides=True)
-    res = np.copy(a, order='K')
-    check_copy_result(res, a, ccontig=True, fcontig=False, strides=True)
-    res = np.copy(b, order='K')
-    check_copy_result(res, b, ccontig=False, fcontig=True, strides=True)
-    res = np.copy(c, order='K')
-    check_copy_result(res, c, ccontig=False, fcontig=False, strides=True)
-
-def test_contiguous_flags():
-    a = np.ones((4, 4, 1))[::2, :, :]
-    a = stride_tricks.as_strided(a, strides=a.strides[:2] + (-123,))
-    b = np.ones((2, 2, 1, 2, 2)).swapaxes(3, 4)
-
-    def check_contig(a, ccontig, fcontig):
-        assert_(a.flags.c_contiguous == ccontig)
-        assert_(a.flags.f_contiguous == fcontig)
-
-    # Check if new arrays are correct:
-    check_contig(a, False, False)
-    check_contig(b, False, False)
-    check_contig(np.empty((2, 2, 0, 2, 2)), True, True)
-    check_contig(np.array([[[1], [2]]], order='F'), True, True)
-    check_contig(np.empty((2, 2)), True, False)
-    check_contig(np.empty((2, 2), order='F'), False, True)
-
-    # Check that np.array creates correct contiguous flags:
-    check_contig(np.array(a, copy=None), False, False)
-    check_contig(np.array(a, copy=None, order='C'), True, False)
-    check_contig(np.array(a, ndmin=4, copy=None, order='F'), False, True)
-
-    # Check slicing update of flags and :
-    check_contig(a[0], True, True)
-    check_contig(a[None, ::4, ..., None], True, True)
-    check_contig(b[0, 0, ...], False, True)
-    check_contig(b[:, :, 0:0, :, :], True, True)
-
-    # Test ravel and squeeze.
-    check_contig(a.ravel(), True, True)
-    check_contig(np.ones((1, 3, 1)).squeeze(), True, True)
-
-def test_broadcast_arrays():
-    # Test user defined dtypes
-    dtype = 'u4,u4,u4'
-    a = np.array([(1, 2, 3)], dtype=dtype)
-    b = np.array([(1, 2, 3), (4, 5, 6), (7, 8, 9)], dtype=dtype)
-    result = np.broadcast_arrays(a, b)
-    assert_equal(result[0], np.array([(1, 2, 3), (1, 2, 3), (1, 2, 3)], dtype=dtype))
-    assert_equal(result[1], np.array([(1, 2, 3), (4, 5, 6), (7, 8, 9)], dtype=dtype))
-
-@pytest.mark.parametrize(["shape", "fill_value", "expected_output"],
-        [((2, 2), [5.0,  6.0], np.array([[5.0, 6.0], [5.0, 6.0]])),
-         ((3, 2), [1.0,  2.0], np.array([[1.0, 2.0], [1.0, 2.0], [1.0,  2.0]]))])
-def test_full_from_list(shape, fill_value, expected_output):
-    output = np.full(shape, fill_value)
-    assert_equal(output, expected_output)
-
-def test_astype_copyflag():
-    # test the various copyflag options
-    arr = np.arange(10, dtype=np.intp)
-
-    res_true = arr.astype(np.intp, copy=True)
-    assert not np.shares_memory(arr, res_true)
-
-    res_false = arr.astype(np.intp, copy=False)
-    assert np.shares_memory(arr, res_false)
-
-    res_false_float = arr.astype(np.float64, copy=False)
-    assert not np.shares_memory(arr, res_false_float)
-
-    # _CopyMode enum isn't allowed
-    assert_raises(ValueError, arr.astype, np.float64,
-                  copy=np._CopyMode.NEVER)
+import pytest
+
+import pandas as pd
+import pandas._testing as tm
+
+
+class TestSeriesMisc:
+    def test_tab_completion(self):
+        # GH 9910
+        s = pd.Series(list("abcd"))
+        # Series of str values should have .str but not .dt/.cat in __dir__
+        assert "str" in dir(s)
+        assert "dt" not in dir(s)
+        assert "cat" not in dir(s)
+
+    def test_tab_completion_dt(self):
+        # similarly for .dt
+        s = pd.Series(pd.date_range("1/1/2015", periods=5))
+        assert "dt" in dir(s)
+        assert "str" not in dir(s)
+        assert "cat" not in dir(s)
+
+    def test_tab_completion_cat(self):
+        # Similarly for .cat, but with the twist that str and dt should be
+        # there if the categories are of that type first cat and str.
+        s = pd.Series(list("abbcd"), dtype="category")
+        assert "cat" in dir(s)
+        assert "str" in dir(s)  # as it is a string categorical
+        assert "dt" not in dir(s)
+
+    def test_tab_completion_cat_str(self):
+        # similar to cat and str
+        s = pd.Series(pd.date_range("1/1/2015", periods=5)).astype("category")
+        assert "cat" in dir(s)
+        assert "str" not in dir(s)
+        assert "dt" in dir(s)  # as it is a datetime categorical
+
+    def test_tab_completion_with_categorical(self):
+        # test the tab completion display
+        ok_for_cat = [
+            "categories",
+            "codes",
+            "ordered",
+            "set_categories",
+            "add_categories",
+            "remove_categories",
+            "rename_categories",
+            "reorder_categories",
+            "remove_unused_categories",
+            "as_ordered",
+            "as_unordered",
+        ]
+
+        s = pd.Series(list("aabbcde")).astype("category")
+        results = sorted({r for r in s.cat.__dir__() if not r.startswith("_")})
+        tm.assert_almost_equal(results, sorted(set(ok_for_cat)))
+
+    @pytest.mark.parametrize(
+        "index",
+        [
+            pd.Index(list("ab") * 5, dtype="category"),
+            pd.Index([str(i) for i in range(10)]),
+            pd.Index(["foo", "bar", "baz"] * 2),
+            pd.date_range("2020-01-01", periods=10),
+            pd.period_range("2020-01-01", periods=10, freq="D"),
+            pd.timedelta_range("1 day", periods=10),
+            pd.Index(np.arange(10), dtype=np.uint64),
+            pd.Index(np.arange(10), dtype=np.int64),
+            pd.Index(np.arange(10), dtype=np.float64),
+            pd.Index([True, False]),
+            pd.Index([f"a{i}" for i in range(101)]),
+            pd.MultiIndex.from_tuples(zip("ABCD", "EFGH", strict=True)),
+            pd.MultiIndex.from_tuples(zip([0, 1, 2, 3], "EFGH", strict=True)),
+        ],
+    )
+    def test_index_tab_completion(self, index):
+        # dir contains string-like values of the Index.
+        s = pd.Series(index=index, dtype=object)
+        dir_s = dir(s)
+        for i, x in enumerate(s.index.unique(level=0)):
+            if i < 100:
+                assert not isinstance(x, str) or not x.isidentifier() or x in dir_s
+            else:
+                assert x not in dir_s
+
+    @pytest.mark.parametrize("ser", [pd.Series(dtype=object), pd.Series([1])])
+    def test_not_hashable(self, ser):
+        msg = "unhashable type: 'Series'"
+        with pytest.raises(TypeError, match=msg):
+            hash(ser)
+
+    def test_contains(self, datetime_series):
+        tm.assert_contains_all(datetime_series.index, datetime_series)
+
+    def test_axis_alias(self):
+        s = pd.Series([1, 2, np.nan])
+        tm.assert_series_equal(s.dropna(axis="rows"), s.dropna(axis="index"))
+        assert s.dropna().sum(axis="rows") == 3
+        assert s._get_axis_number("rows") == 0
+        assert s._get_axis_name("rows") == "index"
+
+    def test_class_axis(self):
+        # https://github.com/pandas-dev/pandas/issues/18147
+        # no exception and no empty docstring
+        assert pydoc.getdoc(pd.Series.index)
+
+    def test_ndarray_compat(self):
+        # test numpy compat with Series as sub-class of NDFrame
+        tsdf = pd.DataFrame(
+            np.random.default_rng(2).standard_normal((1000, 3)),
+            columns=["A", "B", "C"],
+            index=pd.date_range("1/1/2000", periods=1000),
+        )
+
+        def f(x):
+            return x[x.idxmax()]
+
+        result = tsdf.apply(f)
+        expected = tsdf.max()
+        tm.assert_series_equal(result, expected)
+
+    def test_ndarray_compat_like_func(self):
+        # using an ndarray like function
+        s = pd.Series(np.random.default_rng(2).standard_normal(10))
+        result = pd.Series(np.ones_like(s))
+        expected = pd.Series(1, index=range(10), dtype="float64")
+        tm.assert_series_equal(result, expected)
+
+    def test_empty_method(self):
+        s_empty = pd.Series(dtype=object)
+        assert s_empty.empty
+
+    @pytest.mark.parametrize("dtype", ["int64", object])
+    def test_empty_method_full_series(self, dtype):
+        full_series = pd.Series(index=[1], dtype=dtype)
+        assert not full_series.empty
+
+    @pytest.mark.parametrize("dtype", [None, "Int64"])
+    def test_integer_series_size(self, dtype):
+        # GH 25580
+        s = pd.Series(range(9), dtype=dtype)
+        assert s.size == 9
+
+    def test_attrs(self):
+        s = pd.Series([0, 1], name="abc")
+        assert s.attrs == {}
+        s.attrs["version"] = 1
+        result = s + 1
+        assert result.attrs == {"version": 1}
+
+    def test_inspect_getmembers(self):
+        # GH38782
+        ser = pd.Series(dtype=object)
+        inspect.getmembers(ser)
+
+    def test_unknown_attribute(self):
+        # GH#9680
+        tdi = pd.timedelta_range(start=0, periods=10, freq="1s")
+        ser = pd.Series(np.random.default_rng(2).normal(size=10), index=tdi)
+        assert "foo" not in ser.__dict__
+        msg = "'Series' object has no attribute 'foo'"
+        with pytest.raises(AttributeError, match=msg):
+            ser.foo
+
+    @pytest.mark.parametrize("op", ["year", "day", "second", "weekday"])
+    def test_datetime_series_no_datelike_attrs(self, op, datetime_series):
+        # GH#7206
+        msg = f"'Series' object has no attribute '{op}'"
+        with pytest.raises(AttributeError, match=msg):
+            getattr(datetime_series, op)
+
+    def test_series_datetimelike_attribute_access(self):
+        # attribute access should still work!
+        ser = pd.Series({"year": 2000, "month": 1, "day": 10})
+        assert ser.year == 2000
+        assert ser.month == 1
+        assert ser.day == 10
+
+    def test_series_datetimelike_attribute_access_invalid(self):
+        ser = pd.Series({"year": 2000, "month": 1, "day": 10})
+        msg = "'Series' object has no attribute 'weekday'"
+        with pytest.raises(AttributeError, match=msg):
+            ser.weekday
+
+    @pytest.mark.parametrize(
+        "kernel, has_numeric_only",
+        [
+            ("skew", True),
+            ("var", True),
+            ("all", False),
+            ("prod", True),
+            ("any", False),
+            ("idxmin", False),
+            ("quantile", False),
+            ("idxmax", False),
+            ("min", True),
+            ("sem", True),
+            ("mean", True),
+            ("nunique", False),
+            ("max", True),
+            ("sum", True),
+            ("count", False),
+            ("median", True),
+            ("std", True),
+            ("rank", True),
+            ("pct_change", False),
+            ("cummax", False),
+            ("shift", False),
+            ("diff", False),
+            ("cumsum", False),
+            ("cummin", False),
+            ("cumprod", False),
+            ("fillna", False),
+            ("ffill", False),
+            ("bfill", False),
+            ("sample", False),
+            ("tail", False),
+            ("take", False),
+            ("head", False),
+            ("cov", False),
+            ("corr", False),
+        ],
+    )
+    @pytest.mark.parametrize("dtype", [bool, int, float, object])
+    def test_numeric_only(self, kernel, has_numeric_only, dtype):
+        # GH#47500
+        ser = pd.Series([0, 1, 1], dtype=dtype)
+        if kernel == "corrwith":
+            args = (ser,)
+        elif kernel == "corr":
+            args = (ser,)
+        elif kernel == "cov":
+            args = (ser,)
+        elif kernel == "nth":
+            args = (0,)
+        elif kernel == "fillna":
+            args = (True,)
+        elif kernel == "fillna":
+            args = ("ffill",)
+        elif kernel == "take":
+            args = ([0],)
+        elif kernel == "quantile":
+            args = (0.5,)
+        else:
+            args = ()
+        method = getattr(ser, kernel)
+        if not has_numeric_only:
+            msg = (
+                "(got an unexpected keyword argument 'numeric_only'"
+                "|too many arguments passed in)"
+            )
+            with pytest.raises(TypeError, match=msg):
+                method(*args, numeric_only=True)
+        elif dtype is object:
+            msg = f"Series.{kernel} does not allow numeric_only=True with non-numeric"
+            with pytest.raises(TypeError, match=msg):
+                method(*args, numeric_only=True)
+        else:
+            result = method(*args, numeric_only=True)
+            expected = method(*args, numeric_only=False)
+            if isinstance(expected, pd.Series):
+                # transformer
+                tm.assert_series_equal(result, expected)
+            else:
+                # reducer
+                assert result == expected
