@@ -1,262 +1,506 @@
-import sys
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
 
+import ctypes
+from functools import wraps
+import gc
 import pytest
 
-import numpy as np
-from numpy.testing import assert_array_equal
+import pyarrow as pa
+from pyarrow.vendored.version import Version
+
+# Marks all of the tests in this module
+# Ignore these with pytest ... -m 'not numpy'
+pytestmark = pytest.mark.numpy
+np = pytest.importorskip("numpy")
 
 
-def new_and_old_dlpack():
-
-    class OldDLPack(np.ndarray):
-        # Support only the "old" version
-        def __dlpack__(self, stream=None):
-            return super().__dlpack__(stream=None)
-
-    return [np.arange(5), np.arange(5).view(OldDLPack)]
+def requires_numpy_version(min_version):
+    return pytest.mark.skipif(
+        Version(np.__version__) < Version(min_version),
+        reason=f"Test requires numpy {min_version} or later",
+    )
 
 
-class TestDLPack:
-    @pytest.mark.parametrize("max_version", [(0, 0), None, (1, 0), (100, 3)])
-    def test_dunder_dlpack_refcount(self, max_version):
-        x = np.arange(5)
-        y = x.__dlpack__(max_version=max_version)
-        startcount = sys.getrefcount(x)
-        del y
-        assert startcount - sys.getrefcount(x) == 1
-
-    def test_dunder_dlpack_stream(self):
-        x = np.arange(5)
-        x.__dlpack__(stream=None)
-
-        with pytest.raises(
-                ValueError, match="NumPy only supports stream=None."):
-            x.__dlpack__(stream=1)
-
-    def test_dunder_dlpack_copy(self):
-        # Checks the argument parsing of __dlpack__ explicitly.
-        # Honoring the flag is tested in the from_dlpack round-tripping test.
-        x = np.arange(5)
-        x.__dlpack__(copy=True)
-        x.__dlpack__(copy=None)
-        x.__dlpack__(copy=False)
-
-        with pytest.raises(ValueError):
-            # NOTE: The copy converter should be stricter, but not just here.
-            x.__dlpack__(copy=np.array([1, 2, 3]))
-
-    def test_strides_not_multiple_of_itemsize(self):
-        dt = np.dtype([('int', np.int32), ('char', np.int8)])
-        y = np.zeros((5,), dtype=dt)
-        z = y['int']
-
-        with pytest.raises(BufferError):
-            np.from_dlpack(z)
-
-    @pytest.mark.parametrize("arr", new_and_old_dlpack())
-    def test_from_dlpack_refcount(self, arr):
-        arr = arr.copy()
-        y = np.from_dlpack(arr)
-        startcount = sys.getrefcount(arr)
-        del y
-        assert startcount - sys.getrefcount(arr) == 1
-
-    @pytest.mark.parametrize("dtype", [
-        np.bool,
-        np.int8, np.int16, np.int32, np.int64,
-        np.uint8, np.uint16, np.uint32, np.uint64,
-        np.float16, np.float32, np.float64,
-        np.complex64, np.complex128
-    ])
-    @pytest.mark.parametrize("arr", new_and_old_dlpack())
-    def test_dtype_passthrough(self, arr, dtype):
-        x = arr.astype(dtype)
-        y = np.from_dlpack(x)
-
-        assert y.dtype == x.dtype
-        assert_array_equal(x, y)
-
-    def test_invalid_dtype(self):
-        x = np.asarray(np.datetime64('2021-05-27'))
-
-        with pytest.raises(BufferError):
-            np.from_dlpack(x)
-
-    def test_invalid_byte_swapping(self):
-        dt = np.dtype('=i8').newbyteorder()
-        x = np.arange(5, dtype=dt)
-
-        with pytest.raises(BufferError):
-            np.from_dlpack(x)
-
-    def test_non_contiguous(self):
-        x = np.arange(25).reshape((5, 5))
-
-        y1 = x[0]
-        assert_array_equal(y1, np.from_dlpack(y1))
-
-        y2 = x[:, 0]
-        assert_array_equal(y2, np.from_dlpack(y2))
-
-        y3 = x[1, :]
-        assert_array_equal(y3, np.from_dlpack(y3))
-
-        y4 = x[1]
-        assert_array_equal(y4, np.from_dlpack(y4))
-
-        y5 = np.diagonal(x).copy()
-        assert_array_equal(y5, np.from_dlpack(y5))
-
-    @pytest.mark.parametrize("ndim", range(33))
-    def test_higher_dims(self, ndim):
-        shape = (1,) * ndim
-        x = np.zeros(shape, dtype=np.float64)
-
-        assert shape == np.from_dlpack(x).shape
-
-    def test_dlpack_device(self):
-        x = np.arange(5)
-        assert x.__dlpack_device__() == (1, 0)
-        y = np.from_dlpack(x)
-        assert y.__dlpack_device__() == (1, 0)
-        z = y[::2]
-        assert z.__dlpack_device__() == (1, 0)
-
-    def dlpack_deleter_exception(self, max_version):
-        x = np.arange(5)
-        _ = x.__dlpack__(max_version=max_version)
-        raise RuntimeError
-
-    @pytest.mark.parametrize("max_version", [None, (1, 0)])
-    def test_dlpack_destructor_exception(self, max_version):
-        with pytest.raises(RuntimeError):
-            self.dlpack_deleter_exception(max_version=max_version)
-
-    def test_readonly(self):
-        x = np.arange(5)
-        x.flags.writeable = False
-        # Raises without max_version
-        with pytest.raises(BufferError):
-            x.__dlpack__()
-
-        # But works fine if we try with version
-        y = np.from_dlpack(x)
-        assert not y.flags.writeable
-
-    def test_writeable(self):
-        x_new, x_old = new_and_old_dlpack()
-
-        # new dlpacks respect writeability
-        y = np.from_dlpack(x_new)
-        assert y.flags.writeable
-
-        # old dlpacks are not writeable for backwards compatibility
-        y = np.from_dlpack(x_old)
-        assert not y.flags.writeable
-
-    def test_ndim0(self):
-        x = np.array(1.0)
-        y = np.from_dlpack(x)
-        assert_array_equal(x, y)
-
-    def test_size1dims_arrays(self):
-        x = np.ndarray(dtype='f8', shape=(10, 5, 1), strides=(8, 80, 4),
-                       buffer=np.ones(1000, dtype=np.uint8), order='F')
-        y = np.from_dlpack(x)
-        assert_array_equal(x, y)
-
-    def test_copy(self):
-        x = np.arange(5)
-
-        y = np.from_dlpack(x)
-        assert np.may_share_memory(x, y)
-        y = np.from_dlpack(x, copy=False)
-        assert np.may_share_memory(x, y)
-        y = np.from_dlpack(x, copy=True)
-        assert not np.may_share_memory(x, y)
-
-    def test_device(self):
-        x = np.arange(5)
-        # requesting (1, 0), i.e. CPU device works in both calls:
-        x.__dlpack__(dl_device=(1, 0))
-        np.from_dlpack(x, device="cpu")
-        np.from_dlpack(x, device=None)
-
-        with pytest.raises(BufferError):
-            x.__dlpack__(dl_device=(10, 0))
-        with pytest.raises(ValueError):
-            np.from_dlpack(x, device="gpu")
+def PyCapsule_IsValid(capsule, name):
+    return ctypes.pythonapi.PyCapsule_IsValid(ctypes.py_object(capsule), name) == 1
 
 
-class TestRegisterDlpackDtype:
-    @pytest.fixture(scope="class", autouse=True)
-    @staticmethod
-    def dlpack_registry_clear():
-        prev = np._core._multiarray_umath._dlpack_registry_replace({}, {})
-        yield
-        np._core._multiarray_umath._dlpack_registry_replace(*prev)
+def check_dlpack_export(arr, expected_arr):
+    with pytest.warns(DeprecationWarning, match="unversioned DLPack capsule"):
+        DLTensor = arr.__dlpack__()
+    assert PyCapsule_IsValid(DLTensor, b"dltensor") is True
 
-    @pytest.mark.parametrize("key,dtype", [
-        ((2,), np.dtype("f4")),
-        ((2, 2, 2), np.dtype(np.float16)),
-        (None, np.dtype(np.float16)),
-        ((4, 16), "S2"),  # not a dtype instance
-    ])
-    def test_register_bad_dlpack_tuple(self, key, dtype):
-        with pytest.raises(TypeError):
-            np.dtypes.register_dlpack_dtype(key, dtype)
+    result = np.from_dlpack(arr)
+    np.testing.assert_array_equal(result, expected_arr, strict=True)
 
-    @pytest.mark.parametrize("key,dtype", [
-        ((-1, 16), np.dtype(np.float16)),
-        ((256, 16), np.dtype(np.float16)),
-        ((4, 15), np.dtype(np.float16)),
-        ((4, 256), np.dtype("V256")),
-        ((4, 15), np.dtype(np.float32)),
-    ])
-    def test_register_bad_code_or_bits(self, key, dtype):
-        with pytest.raises(ValueError, match="(0..255|must match the dtype)"):
-            np.dtypes.register_dlpack_dtype(key, dtype)
+    assert arr.__dlpack_device__() == (1, 0)
 
-    def test_register_idempotent(self):
-        dt = np.dtype(np.float16)
-        np.dtypes.register_dlpack_dtype((4, 16), dt)
-        np.dtypes.register_dlpack_dtype((4, 16), dt)
 
-    def test_roundtrip(self, dtype=np.dtype("S1")):  # noqa: B008
-        # Register "S1" as kDLFloat8_e3m4 == 7
-        # (use of kwarg ensure singleton in free-threading)
-        np.dtypes.register_dlpack_dtype((7, 8), dtype)
-        x = np.array([1.0, 2.0], dtype="S1")
-        y = np.from_dlpack(x)
-        assert y.dtype == "S1"
-        assert_array_equal(x, y)
+class DLPackForwarder:
+    """Forward ``__dlpack__`` to a wrapped object with forced keyword arguments.
 
-    def test_register_conflict(self):
-        np.dtypes.register_dlpack_dtype((4, 16), np.dtype(np.float16))
-        with pytest.raises(ValueError, match="already exported"):
-            np.dtypes.register_dlpack_dtype((5, 16), np.dtype(np.float16))
+    Consumers such as ``np.from_dlpack`` do not expose every ``__dlpack__``
+    keyword, so this makes them reachable from a consumer's point of view.
+    """
 
-        a = np.array(["12", "23"])
-        with pytest.raises(BufferError):
-            np.from_dlpack(a)  # dtype not yet registered
+    def __init__(self, obj, **forced):
+        self._obj = obj
+        self._forced = forced
 
-        with pytest.raises(ValueError, match="already maps"):
-            np.dtypes.register_dlpack_dtype((4, 16), np.dtype("S2"))
+    def __dlpack__(self, **kwargs):
+        return self._obj.__dlpack__(**{**kwargs, **self._forced})
 
-        # But... accept that this now does get exported (but won't roundtrip)
-        arr = np.from_dlpack(np.array(["12", "23"], dtype="S2"))
-        assert arr.dtype == np.float16
+    def __dlpack_device__(self):
+        return self._obj.__dlpack_device__()
 
-    @pytest.mark.thread_unsafe(reason="dlpack registry is thread-unsafe")
-    def test_buffererror_bad_dtype(self, dtype=np.dtype("S3")):  # noqa: B008
-        # Register S3 as a nonsensical dtype
-        np.dtypes.register_dlpack_dtype((123, 24), dtype)
-        # Delete from import but not from export.
-        imp, exp = np._core._multiarray_umath._dlpack_registry_replace({}, {})
-        imp.pop((123, 24))
-        np._core._multiarray_umath._dlpack_registry_replace(imp, exp)
 
-        arr = np.array(["1", "2"], dtype=dtype)
-        arr.__dlpack__()  # passes
-        with pytest.raises(BufferError):
-            np.from_dlpack(arr)  # doesn't round-trip
+def check_bytes_allocated(f):
+    @wraps(f)
+    def wrapper(*args, **kwargs):
+        gc.collect()
+        allocated_bytes = pa.total_allocated_bytes()
+        try:
+            return f(*args, **kwargs)
+        finally:
+            assert pa.total_allocated_bytes() == allocated_bytes
+    return wrapper
+
+
+@check_bytes_allocated
+@pytest.mark.parametrize(
+    ('value_type', 'np_type_str'),
+    [
+        (pa.uint8(), "uint8"),
+        (pa.uint16(), "uint16"),
+        (pa.uint32(), "uint32"),
+        (pa.uint64(), "uint64"),
+        (pa.int8(), "int8"),
+        (pa.int16(), "int16"),
+        (pa.int32(), "int32"),
+        (pa.int64(), "int64"),
+        (pa.float16(), "float16"),
+        (pa.float32(), "float32"),
+        (pa.float64(), "float64"),
+    ]
+)
+def test_dlpack(value_type, np_type_str):
+    expected = np.array([1, 2, 3], dtype=np.dtype(np_type_str))
+    arr = pa.array(expected, type=value_type)
+    check_dlpack_export(arr, expected)
+
+    t = pa.Tensor.from_numpy(expected)
+    check_dlpack_export(t, expected)
+
+    arr_sliced = arr.slice(1, 1)
+    expected = np.array([2], dtype=np.dtype(np_type_str))
+    check_dlpack_export(arr_sliced, expected)
+
+    arr_sliced = arr.slice(0, 1)
+    expected = np.array([1], dtype=np.dtype(np_type_str))
+    check_dlpack_export(arr_sliced, expected)
+
+    arr_sliced = arr.slice(1)
+    expected = np.array([2, 3], dtype=np.dtype(np_type_str))
+    check_dlpack_export(arr_sliced, expected)
+
+    arr_zero = pa.array([], type=value_type)
+    expected = np.array([], dtype=np.dtype(np_type_str))
+    check_dlpack_export(arr_zero, expected)
+
+    t = pa.Tensor.from_numpy(expected)
+    check_dlpack_export(t, expected)
+
+
+@check_bytes_allocated
+@pytest.mark.parametrize('np_type',
+                         [np.uint8, np.uint16, np.uint32, np.uint64,
+                          np.int8, np.int16, np.int32, np.int64,
+                          np.float16, np.float32, np.float64,])
+def test_tensor_dlpack(np_type):
+    arr = np.array([1, 2, 3, 4, 5, 6, 1, 1])
+    expected = np.array(arr, dtype=np_type).reshape((2, 2, 2), order='C')
+    t = pa.Tensor.from_numpy(expected)
+    check_dlpack_export(t, expected)
+
+    expected = np.array(arr, dtype=np_type).reshape((2, 2, 2), order='F')
+    t = pa.Tensor.from_numpy(expected)
+    check_dlpack_export(t, expected)
+
+
+def multidim_arrays():
+    np_arr = np.arange(12, dtype=np.int32).reshape(3, 2, 2)
+    values = pa.array(np_arr.ravel(), type=pa.int32())
+    nested_list = pa.FixedSizeListArray.from_arrays(
+        pa.FixedSizeListArray.from_arrays(values, 2), 2)
+    return [
+        pytest.param(nested_list, np_arr, id="nested_fixed_size_list"),
+        pytest.param(
+            pa.FixedShapeTensorArray.from_numpy_ndarray(np_arr),
+            np_arr,
+            id="fixed_shape_tensor",
+        ),
+    ]
+
+
+@requires_numpy_version("2.1.0")
+@check_bytes_allocated
+@pytest.mark.parametrize(('arr', 'expected'), multidim_arrays())
+def test_array_to_tensor_dlpack(arr, expected):
+    tensor = arr.to_tensor()
+    # A Tensor sharing an Array buffer is immutable, so it can only be exported
+    # through the versioned DLPack protocol.
+    assert not tensor.is_mutable
+    result = np.from_dlpack(DLPackForwarder(tensor, max_version=(1, 0)))
+    np.testing.assert_array_equal(result, expected, strict=True)
+    assert tensor.__dlpack_device__() == (1, 0)
+
+
+@requires_numpy_version("2.1.0")
+@check_bytes_allocated
+def test_fixed_shape_tensor_array_dlpack_permuted():
+    # A non-trivial permutation makes to_tensor() produce a non-row-major
+    # tensor: each row-major [3, 2] block is exposed as a logical [2, 3] cell.
+    storage = pa.FixedSizeListArray.from_arrays(
+        pa.array(range(24), type=pa.int32()), 6)
+    arr = pa.ExtensionArray.from_storage(
+        pa.fixed_shape_tensor(pa.int32(), [3, 2], permutation=[1, 0]), storage)
+
+    tensor = arr.to_tensor()
+    assert tensor.shape == (4, 2, 3)
+    assert not tensor.is_contiguous
+
+    # expected[i, j, k] == i * 6 + k * 2 + j (numpy is only the DLPack consumer)
+    expected = np.arange(24, dtype=np.int32).reshape(4, 3, 2).transpose(0, 2, 1)
+    result = np.from_dlpack(DLPackForwarder(arr, max_version=(1, 0)))
+    np.testing.assert_array_equal(result, expected, strict=True)
+    assert arr.__dlpack_device__() == (1, 0)
+
+
+@requires_numpy_version("2.1.0")
+@check_bytes_allocated
+def test_fixed_shape_tensor_scalar_dlpack():
+    np_arr = np.arange(12, dtype=np.int32).reshape(3, 2, 2)
+    arr = pa.FixedShapeTensorArray.from_numpy_ndarray(np_arr)
+
+    scalar = arr[1]
+    assert isinstance(scalar, pa.FixedShapeTensorScalar)
+    # __dlpack_device__ reads the storage array's device, without building a Tensor.
+    assert scalar.__dlpack_device__() == (1, 0)
+
+    result = np.from_dlpack(DLPackForwarder(scalar, max_version=(1, 0)))
+    np.testing.assert_array_equal(result, np_arr[1], strict=True)
+
+
+def multidim_arrays_with_nulls():
+    np_arr = np.arange(6, dtype=np.int32).reshape(3, 2)
+    # Masked entries keep defined values in the child array, so the tensor
+    # contents stay fully predictable.
+    nested_list = pa.FixedSizeListArray.from_arrays(
+        pa.array(np_arr.ravel(), type=pa.int32()), 2,
+        mask=pa.array([False, True, False]))
+    return [
+        pytest.param(nested_list, np_arr, id="fixed_size_list"),
+        pytest.param(
+            pa.ExtensionArray.from_storage(
+                pa.fixed_shape_tensor(pa.int32(), [2]), nested_list),
+            np_arr,
+            id="fixed_shape_tensor",
+        ),
+    ]
+
+
+@requires_numpy_version("2.1.0")
+@check_bytes_allocated
+@pytest.mark.parametrize(('arr', 'expected'), multidim_arrays_with_nulls())
+def test_array_to_tensor_dlpack_nulls(arr, expected):
+    with pytest.raises(pa.ArrowInvalid, match="Array contains nulls"):
+        arr.to_tensor()
+
+    tensor = arr.to_tensor(allow_nulls=True)
+    result = np.from_dlpack(DLPackForwarder(tensor, max_version=(1, 0)))
+    np.testing.assert_array_equal(result, expected, strict=True)
+
+
+def dlpack_objects():
+    arr = pa.array([1, 2, 3], type=pa.int32())
+    return [
+        pytest.param(arr, id="array"),
+        pytest.param(arr.slice(1), id="sliced_array"),
+        pytest.param(pa.array([], type=pa.int32()), id="empty_array"),
+        pytest.param(
+            pa.Tensor.from_numpy(np.array([[1, 2], [3, 4]], dtype=np.int32)),
+            id="tensor",
+        ),
+    ]
+
+
+@check_bytes_allocated
+@pytest.mark.parametrize('obj', dlpack_objects())
+@pytest.mark.parametrize('max_version', [None, (0, 8)])
+def test_dlpack_legacy_capsule(obj, max_version):
+    with pytest.warns(DeprecationWarning, match="unversioned DLPack capsule"):
+        capsule = obj.__dlpack__(max_version=max_version)
+    assert PyCapsule_IsValid(capsule, b"dltensor") is True
+
+
+def immutable_tensor():
+    np_arr = np.array([[1, 2], [3, 4]], dtype=np.int32)
+    np_arr.flags.writeable = False
+    tensor = pa.Tensor.from_numpy(np_arr)
+    assert not tensor.is_mutable
+    return tensor
+
+
+@check_bytes_allocated
+@pytest.mark.parametrize('max_version', [None, (0, 8)])
+def test_dlpack_legacy_capsule_immutable_tensor(max_version):
+    tensor = immutable_tensor()
+    with pytest.raises(NotImplementedError,
+                       match="Legacy DLPack support is not implemented "
+                             "for immutable tensors"):
+        tensor.__dlpack__(max_version=max_version)
+
+
+@check_bytes_allocated
+@pytest.mark.parametrize('max_version', [(1, 0), (1, 3), (2, 0)])
+@pytest.mark.parametrize('copy', [None, False, True])
+def test_dlpack_versioned_capsule_immutable_tensor(max_version, copy):
+    tensor = immutable_tensor()
+    capsule = tensor.__dlpack__(max_version=max_version, copy=copy)
+    assert PyCapsule_IsValid(capsule, b"dltensor_versioned") is True
+
+
+@check_bytes_allocated
+@pytest.mark.parametrize('obj', dlpack_objects())
+@pytest.mark.parametrize('max_version', [None, (0, 8)])
+@pytest.mark.parametrize('copy', [False, True])
+def test_dlpack_legacy_capsule_copy_not_supported(obj, max_version, copy):
+    with pytest.raises(BufferError, match="copy argument is not supported"):
+        obj.__dlpack__(max_version=max_version, copy=copy)
+
+
+@check_bytes_allocated
+@pytest.mark.parametrize('obj', dlpack_objects())
+@pytest.mark.parametrize('max_version', [(1, 0), (1, 3), (2, 0)])
+@pytest.mark.parametrize('copy', [None, False, True])
+def test_dlpack_versioned_capsule(obj, max_version, copy):
+    capsule = obj.__dlpack__(max_version=max_version, copy=copy)
+    assert PyCapsule_IsValid(capsule, b"dltensor_versioned") is True
+
+
+@requires_numpy_version("2.1.0")
+@check_bytes_allocated
+@pytest.mark.parametrize('obj', dlpack_objects())
+def test_dlpack_versioned_roundtrip(obj):
+    expected = np.from_dlpack(DLPackForwarder(obj, max_version=None))
+    for copy in [None, False, True]:
+        result = np.from_dlpack(
+            DLPackForwarder(obj, max_version=(1, 0), copy=copy))
+        np.testing.assert_array_equal(result, expected, strict=True)
+
+
+@requires_numpy_version("2.2.5")
+@check_bytes_allocated
+def test_dlpack_copy_is_writeable():
+    # NumPy did not set the writeable flag on DLPack imports before 2.2.5.
+    arr = pa.array([1, 2, 3], type=pa.int32())
+
+    # Arrow arrays are immutable, so a shared export is read-only
+    shared = np.from_dlpack(DLPackForwarder(arr, max_version=(1, 3)))
+    assert not shared.flags.writeable
+
+    # A copy is solely owned by the consumer, who may mutate it
+    copied = np.from_dlpack(DLPackForwarder(arr, max_version=(1, 3), copy=True))
+    assert copied.flags.writeable
+    copied[0] = 100
+    assert arr.to_pylist() == [1, 2, 3]
+
+
+def test_dlpack_not_supported():
+    arr = pa.array([1, None, 3])
+    with pytest.raises(TypeError, match="Can only use DLPack "
+                       "on arrays with no nulls."):
+        np.from_dlpack(arr)
+
+    arr = pa.array(
+        [[0, 1], [3, 4]],
+        type=pa.list_(pa.int32())
+    )
+    with pytest.raises(TypeError, match="DataType is not compatible with DLPack spec"):
+        np.from_dlpack(arr)
+
+    arr = pa.array([])
+    with pytest.raises(TypeError, match="DataType is not compatible with DLPack spec"):
+        np.from_dlpack(arr)
+
+    # DLPack doesn't support bit-packed boolean values
+    arr = pa.array([True, False, True])
+    with pytest.raises(TypeError, match="Bit-packed boolean data type "
+                       "not supported by DLPack."):
+        np.from_dlpack(arr)
+
+
+def test_dlpack_cuda_not_supported():
+    cuda = pytest.importorskip("pyarrow.cuda", exc_type=ImportError)
+
+    schema = pa.schema([pa.field('f0', pa.int16())])
+    a0 = pa.array([1, 2, 3], type=pa.int16())
+    batch = pa.record_batch([a0], schema=schema)
+
+    cbuf = cuda.serialize_record_batch(batch, cuda.Context(0))
+    cbatch = cuda.read_record_batch(cbuf, batch.schema)
+    carr = cbatch["f0"]
+
+    # CudaBuffers not yet supported
+    with pytest.raises(NotImplementedError, match="DLPack support is implemented "
+                       "only for buffers on CPU device."):
+        np.from_dlpack(carr)
+
+    with pytest.raises(NotImplementedError, match="DLPack support is implemented "
+                       "only for buffers on CPU device."):
+        carr.__dlpack_device__()
+
+
+@requires_numpy_version("2.1.0")
+@check_bytes_allocated
+@pytest.mark.parametrize('np_type',
+                         [np.uint8, np.uint16, np.uint32, np.uint64,
+                          np.int8, np.int16, np.int32, np.int64,
+                          np.float16, np.float32, np.float64])
+def test_tensor_from_dlpack(np_type):
+    def make_array():
+        base = np.arange(24, dtype=np_type).reshape((4, 6))
+        array = base[::2, 1::2]
+        assert not array.flags['C_CONTIGUOUS']
+        return array
+
+    # Non-contiguous, strided slice: DLPack carries explicit strides, so this
+    # should not need a copy on export.
+    tensor = pa.Tensor.from_dlpack(make_array())
+    assert isinstance(tensor, pa.Tensor)
+    gc.collect()  # Attempts to free input array memory
+    np.testing.assert_array_equal(tensor.to_numpy(), make_array(), strict=True)
+
+
+@requires_numpy_version("2.1.0")
+@check_bytes_allocated
+@pytest.mark.parametrize('np_type',
+                         [np.uint8, np.uint16, np.uint32, np.uint64,
+                          np.int8, np.int16, np.int32, np.int64,
+                          np.float16, np.float32, np.float64])
+def test_array_from_dlpack(np_type):
+    expected = np.array([1, 2, 3, 4, 5], dtype=np_type)
+    arr = pa.Array.from_dlpack(expected)
+    arr.validate(full=True)
+    assert isinstance(arr, pa.Array)
+    np.testing.assert_array_equal(arr.to_numpy(), expected, strict=True)
+
+
+@requires_numpy_version("2.1.0")
+@check_bytes_allocated
+@pytest.mark.parametrize('np_type',
+                         [np.uint8, np.uint16, np.uint32, np.uint64,
+                          np.int8, np.int16, np.int32, np.int64,
+                          np.float16, np.float32, np.float64])
+def test_fixed_shape_tensor_array_from_dlpack(np_type):
+    source = np.arange(12, dtype=np_type).reshape((3, 2, 2))
+    arr = pa.FixedShapeTensorArray.from_dlpack(source)
+    arr.validate(full=True)
+    assert arr.type == pa.fixed_shape_tensor(pa.from_numpy_dtype(np_type), [2, 2])
+    assert arr.to_pylist() == [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11]]
+
+    # Zero-copy import: mutating the source is visible through the array.
+    source[0, 0, 0] = 100
+    assert arr.to_pylist()[0] == [100, 1, 2, 3]
+
+    copied = pa.FixedShapeTensorArray.from_dlpack(source, copy=True)
+    source[0, 0, 0] = 0
+    assert copied.to_pylist()[0] == [100, 1, 2, 3]
+
+
+@requires_numpy_version("2.1.0")
+@check_bytes_allocated
+@pytest.mark.parametrize('np_type', [np.uint8, np.int32, np.float64])
+def test_fixed_shape_tensor_array_from_dlpack_transposed(np_type):
+    source = np.arange(12, dtype=np_type).reshape((3, 2, 2)).transpose(0, 2, 1)
+    arr = pa.FixedShapeTensorArray.from_dlpack(source)
+    arr.validate(full=True)
+    assert arr.type == pa.fixed_shape_tensor(
+        pa.from_numpy_dtype(np_type), [2, 2], permutation=[1, 0])
+    np.testing.assert_array_equal(arr.to_numpy_ndarray(), source)
+
+    # Zero-copy import: mutating the source is visible through the array.
+    source[0, 0, 0] = 100
+    np.testing.assert_array_equal(arr.to_numpy_ndarray(), source)
+
+    copied = pa.FixedShapeTensorArray.from_dlpack(source, copy=True)
+    expected = source.copy()
+    source[0, 0, 0] = 0
+    np.testing.assert_array_equal(copied.to_numpy_ndarray(), expected)
+
+
+@requires_numpy_version("2.1.0")
+@check_bytes_allocated
+def test_fixed_shape_tensor_array_from_dlpack_not_first_major():
+    # The outermost dimension indexes the tensor elements, so it must remain
+    # the major one.
+    source = np.arange(12, dtype=np.int32).reshape((3, 2, 2)).transpose(1, 0, 2)
+    with pytest.raises(pa.ArrowInvalid,
+                       match="Only first-major tensors can be zero-copy"):
+        pa.FixedShapeTensorArray.from_dlpack(source)
+
+
+@requires_numpy_version("2.1.0")
+@check_bytes_allocated
+def test_from_dlpack_zero_copy():
+    expected = np.array([1, 2, 3], dtype=np.int64)
+    tensor = pa.Tensor.from_dlpack(expected)
+    result = tensor.to_numpy()
+    # Zero-copy import: mutating the source is visible through the tensor.
+    expected[0] = 100
+    assert result[0] == 100
+    # Same for mutating the result
+    result[1] = 42
+    assert expected[1] == 42
+
+
+@requires_numpy_version("2.1.0")
+@check_bytes_allocated
+def test_from_dlpack_explicit_copy():
+    expected = np.array([1, 2, 3], dtype=np.int64)
+    tensor = pa.Tensor.from_dlpack(expected, copy=True)
+    result = tensor.to_numpy()
+    expected[0] = 100
+    # The data was copied, so mutating the source is not visible.
+    assert result[0] == 1
+
+
+def test_from_dlpack_no_dlpack_method():
+    with pytest.raises(AttributeError):
+        pa.Tensor.from_dlpack(object())
+
+
+@requires_numpy_version("2.1.0")
+@check_bytes_allocated
+def test_array_from_dlpack_multi_dim_not_supported():
+    expected = np.arange(6, dtype=np.int32).reshape((2, 3))
+    with pytest.raises(
+        pa.ArrowInvalid,
+        match="Only contiguous one dimensional tensor can be imported as arrays",
+    ):
+        pa.Array.from_dlpack(expected)
