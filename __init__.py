@@ -1,31 +1,34 @@
-from .formula import Formula, FormulaSpec, SimpleFormula, StructuredFormula
-from .materializers import FactorValues
-from .model_matrix import ModelMatrices, ModelMatrix
-from .model_spec import ModelSpec, ModelSpecs
-from .sugar import model_matrix
+from geopandas._config import options
 
-try:
-    from ._version import __version__, __version_tuple__
-except ImportError:  # pragma: no cover
-    __version__ = version = "unknown"
-    __version_tuple__ = version_tuple = ("unknown",)  # type: ignore
+from geopandas.geoseries import GeoSeries
+from geopandas.geodataframe import GeoDataFrame
+from geopandas.array import points_from_xy
 
-__author__ = "Matthew Wardrop"
-__author_email__ = "mpwardrop@gmail.com"
+from geopandas.io.file import _read_file as read_file
+from geopandas.io.file import _list_layers as list_layers
+from geopandas.io.file import _read_file_info as read_file_info
+from geopandas.io.arrow import _read_parquet as read_parquet
+from geopandas.io.arrow import _read_feather as read_feather
+from geopandas.io.sql import _read_postgis as read_postgis
+from geopandas.tools import (
+    sjoin,
+    sjoin_nearest,
+    overlay,
+    clip,
+    geocode,
+    make_grid,
+    reverse_geocode,
+)
+from geopandas.tools._show_versions import show_versions
 
-__all__ = [
-    "__author__",
-    "__author_email__",
-    "__version__",
-    "__version_tuple__",
-    "Formula",
-    "SimpleFormula",
-    "StructuredFormula",
-    "FormulaSpec",
-    "ModelMatrix",
-    "ModelMatrices",
-    "ModelSpec",
-    "ModelSpecs",
-    "model_matrix",
-    "FactorValues",
-]
+
+import geopandas.datasets
+
+
+# make the interactive namespace easier to use
+# for `from geopandas import *` demos.
+import geopandas as gpd
+import pandas as pd
+import numpy as np
+
+from geopandas._version import __version__
