@@ -1,60 +1,34 @@
-# Top-level error and warning classes
+class ConsoleError(Exception):
+    """An error in console operation."""
 
 
-class FormulaicError(Exception):
-    pass
+class StyleError(Exception):
+    """An error in styles."""
 
 
-class FormulaicWarning(Warning):
-    pass
+class StyleSyntaxError(ConsoleError):
+    """Style was badly formatted."""
 
 
-# Formula parsing errors
+class MissingStyle(StyleError):
+    """No such style."""
 
 
-class FormulaInvalidError(FormulaicError):
-    """
-    Provided formula specification is not a valid format.
-    """
+class StyleStackError(ConsoleError):
+    """Style stack is invalid."""
 
 
-class FormulaParsingError(FormulaicError):
-    """
-    An error occured during the parsing of a formula specification.
-    """
+class NotRenderableError(ConsoleError):
+    """Object is not renderable."""
 
 
-class FormulaSyntaxError(FormulaParsingError):
-    """
-    Could not tokenize the nominated formula specification.
-    """
+class MarkupError(ConsoleError):
+    """Markup was badly formatted."""
 
 
-# Formula materializer meta-errors
+class LiveError(ConsoleError):
+    """Error related to Live display."""
 
 
-class FormulaMaterializerInvalidError(FormulaicError):
-    pass
-
-
-class FormulaMaterializerNotFoundError(FormulaicError):
-    pass
-
-
-# Data materialization errors and warnings
-
-
-class FormulaMaterializationError(FormulaicError):
-    pass
-
-
-class FactorEncodingError(FormulaMaterializationError):
-    pass
-
-
-class FactorEvaluationError(FormulaMaterializationError):
-    pass
-
-
-class DataMismatchWarning(FormulaicWarning):
-    pass
+class NoAltScreen(ConsoleError):
+    """Alt screen mode was required."""
