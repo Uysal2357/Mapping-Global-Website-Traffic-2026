@@ -1,132 +1,148 @@
-from typing import TYPE_CHECKING, List, Optional, Union, cast
+# Copyright (c) Streamlit Inc. (2018-2022) Snowflake Inc. (2022-2026)
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
 
-from ._spinners import SPINNERS
-from .measure import Measurement
-from .table import Table
-from .text import Text
+from __future__ import annotations
+
+import contextlib
+import threading
+from typing import TYPE_CHECKING, Final, cast
+
+from streamlit.elements.lib.layout_utils import create_layout_config
+from streamlit.errors import NoSessionContext
+from streamlit.proto.Element_pb2 import Element as ElementProto
+from streamlit.proto.Spinner_pb2 import Spinner as SpinnerProto
+from streamlit.runtime.scriptrunner import add_script_run_ctx, enqueue_message
+from streamlit.string_util import clean_text
 
 if TYPE_CHECKING:
-    from .console import Console, ConsoleOptions, RenderableType, RenderResult
-    from .style import StyleType
+    from collections.abc import Generator
+
+    from streamlit.delta_generator import DeltaGenerator
+    from streamlit.elements.lib.layout_utils import Width
+
+# Set the message 0.5 seconds in the future to avoid annoying
+# flickering if this spinner runs too quickly.
+DELAY_SECS: Final = 0.5
 
 
-class Spinner:
-    """A spinner animation.
-
-    Args:
-        name (str): Name of spinner (run python -m rich.spinner).
-        text (RenderableType, optional): A renderable to display at the right of the spinner (str or Text typically). Defaults to "".
-        style (StyleType, optional): Style for spinner animation. Defaults to None.
-        speed (float, optional): Speed factor for animation. Defaults to 1.0.
-
-    Raises:
-        KeyError: If name isn't one of the supported spinner animations.
-    """
-
-    def __init__(
+class SpinnerMixin:
+    @contextlib.contextmanager
+    def spinner(
         self,
-        name: str,
-        text: "RenderableType" = "",
+        text: str = "In progress...",
         *,
-        style: Optional["StyleType"] = None,
-        speed: float = 1.0,
-    ) -> None:
+        show_time: bool = False,
+        _cache: bool = False,
+        width: Width = "content",
+    ) -> Generator[None, None, None]:
+        """Display a loading spinner while executing a block of code.
+
+        Parameters
+        ----------
+        text : str
+            The text to display next to the spinner. This defaults to
+            ``"In progress..."``.
+
+            The text can optionally contain GitHub-flavored Markdown. Syntax
+            information can be found at: https://github.github.com/gfm.
+
+            See the ``body`` parameter of |st.markdown|_ for additional, supported
+            Markdown directives.
+
+            .. |st.markdown| replace:: ``st.markdown``
+            .. _st.markdown: https://docs.streamlit.io/develop/api-reference/text/st.markdown
+
+        show_time : bool
+            Whether to show the elapsed time next to the spinner text. If this is
+            ``False`` (default), no time is displayed. If this is ``True``,
+            elapsed time is displayed with a precision of 0.1 seconds. The time
+            format is not configurable.
+
+        width : "content", "stretch", or int
+            The width of the spinner element. This can be one of the following:
+
+            - ``"content"`` (default): The width of the element matches the
+              width of its content, but doesn't exceed the width of the parent
+              container.
+            - ``"stretch"``: The width of the element matches the width of the
+              parent container.
+            - An integer specifying the width in pixels: The element has a
+              fixed width. If the specified width is greater than the width of
+              the parent container, the width of the element matches the width
+              of the parent container.
+
+        Examples
+        --------
+        >>> import streamlit as st
+        >>> import time
+        >>>
+        >>> with st.spinner("Wait for it...", show_time=True):
+        >>>     time.sleep(5)
+        >>> st.success("Done!")
+        >>> st.button("Rerun")
+
+        .. output::
+            https://doc-spinner.streamlit.app/
+            height: 210px
+
+        """
+        layout_config = create_layout_config(width=width, allow_content_width=True)
+
+        spinner_proto = SpinnerProto()
+        spinner_proto.text = clean_text(text)
+        spinner_proto.cache = _cache
+        spinner_proto.show_time = show_time
+        element_proto = ElementProto()
+        element_proto.spinner.CopyFrom(spinner_proto)
+
+        # Ensure we are targeting the correct DeltaGenerator
+        # even though we will wait to enqueue the message
         try:
-            spinner = SPINNERS[name]
-        except KeyError:
-            raise KeyError(f"no spinner called {name!r}")
-        self.text: "Union[RenderableType, Text]" = (
-            Text.from_markup(text) if isinstance(text, str) else text
-        )
-        self.name = name
-        self.frames = cast(List[str], spinner["frames"])[:]
-        self.interval = cast(float, spinner["interval"])
-        self.start_time: Optional[float] = None
-        self.style = style
-        self.speed = speed
-        self.frame_no_offset: float = 0.0
-        self._update_speed = 0.0
+            create_transient, clear_transient = self.dg._transient(
+                element_proto,
+                layout_config=layout_config,
+            )
+        except NoSessionContext:
+            # Means we are not in a script thread, so we will just yield and return
+            yield
+            return
 
-    def __rich_console__(
-        self, console: "Console", options: "ConsoleOptions"
-    ) -> "RenderResult":
-        yield self.render(console.get_time())
+        display_message = True
+        display_message_lock = threading.Lock()
+        timer: threading.Timer | None = None
+        try:
 
-    def __rich_measure__(
-        self, console: "Console", options: "ConsoleOptions"
-    ) -> Measurement:
-        text = self.render(0)
-        return Measurement.get(console, options, text)
+            def set_message() -> None:
+                with display_message_lock:
+                    if display_message:
+                        # Ignore the DeltaGenerator conveniences because Transients are special
+                        enqueue_message(create_transient())
 
-    def render(self, time: float) -> "RenderableType":
-        """Render the spinner for a given time.
+            timer = threading.Timer(DELAY_SECS, set_message)
+            add_script_run_ctx(timer)
+            timer.start()
+            # Yield control back to the context.
+            yield
+        finally:
+            if timer:
+                timer.cancel()
+            with display_message_lock:
+                display_message = False
 
-        Args:
-            time (float): Time in seconds.
+                enqueue_message(clear_transient())
 
-        Returns:
-            RenderableType: A renderable containing animation frame.
-        """
-        if self.start_time is None:
-            self.start_time = time
-
-        frame_no = ((time - self.start_time) * self.speed) / (
-            self.interval / 1000.0
-        ) + self.frame_no_offset
-        frame = Text(
-            self.frames[int(frame_no) % len(self.frames)], style=self.style or ""
-        )
-
-        if self._update_speed:
-            self.frame_no_offset = frame_no
-            self.start_time = time
-            self.speed = self._update_speed
-            self._update_speed = 0.0
-
-        if not self.text:
-            return frame
-        elif isinstance(self.text, (str, Text)):
-            return Text.assemble(frame, " ", self.text)
-        else:
-            table = Table.grid(padding=1)
-            table.add_row(frame, self.text)
-            return table
-
-    def update(
-        self,
-        *,
-        text: "RenderableType" = "",
-        style: Optional["StyleType"] = None,
-        speed: Optional[float] = None,
-    ) -> None:
-        """Updates attributes of a spinner after it has been started.
-
-        Args:
-            text (RenderableType, optional): A renderable to display at the right of the spinner (str or Text typically). Defaults to "".
-            style (StyleType, optional): Style for spinner animation. Defaults to None.
-            speed (float, optional): Speed factor for animation. Defaults to None.
-        """
-        if text:
-            self.text = Text.from_markup(text) if isinstance(text, str) else text
-        if style:
-            self.style = style
-        if speed:
-            self._update_speed = speed
-
-
-if __name__ == "__main__":  # pragma: no cover
-    from time import sleep
-
-    from .console import Group
-    from .live import Live
-
-    all_spinners = Group(
-        *[
-            Spinner(spinner_name, text=Text(repr(spinner_name), style="green"))
-            for spinner_name in sorted(SPINNERS.keys())
-        ]
-    )
-
-    with Live(all_spinners, refresh_per_second=20) as live:
-        while True:
-            sleep(0.1)
+    @property
+    def dg(self) -> DeltaGenerator:
+        """The associated DeltaGenerator."""
+        return cast("DeltaGenerator", self)

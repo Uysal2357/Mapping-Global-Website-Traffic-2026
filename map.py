@@ -1,900 +1,577 @@
-"""
-Classes for drawing maps.
+# Copyright (c) Streamlit Inc. (2018-2022) Snowflake Inc. (2022-2026)
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
 
-"""
+"""A wrapper for simple PyDeck scatter charts."""
 
-import warnings
-from collections import OrderedDict, defaultdict
-from collections.abc import Sequence
-from typing import TYPE_CHECKING, Union, cast
+from __future__ import annotations
 
-from branca.element import Element, Figure, Html, MacroElement
+import copy
+import json
+import os
+from typing import TYPE_CHECKING, Any, Final, cast
 
-from folium.elements import ElementAddToElement, EventHandler, IncludeStatement
-from folium.font_awesome import extra_classes_for_icon
-from folium.template import Template
-from folium.utilities import (
-    JsCode,
-    TypeBounds,
-    TypeBoundsReturn,
-    TypeJsonValue,
-    escape_backticks,
-    parse_options,
-    remove_empty,
-    validate_location,
+from streamlit import dataframe_util
+from streamlit.deprecation_util import (
+    make_deprecated_name_warning,
+    show_deprecation_warning,
 )
-
-
-class classproperty:
-    def __init__(self, f):
-        self.f = f
-
-    def __get__(self, obj, owner):
-        return self.f(owner)
-
+from streamlit.elements import deck_gl_json_chart
+from streamlit.elements.lib import agent_data, agent_spec
+from streamlit.elements.lib.color_util import (
+    Color,
+    IntColorTuple,
+    is_color_like,
+    to_int_color_tuple,
+)
+from streamlit.elements.lib.layout_utils import (
+    HeightWithoutContent,
+    WidthWithoutContent,
+    create_layout_config,
+)
+from streamlit.elements.lib.utils import normalize_alt
+from streamlit.errors import StreamlitAPIException
+from streamlit.proto.DeckGlJsonChart_pb2 import DeckGlJsonChart as DeckGlJsonChartProto
+from streamlit.runtime.metrics_util import gather_metrics
 
 if TYPE_CHECKING:
-    from folium.features import CustomIcon, DivIcon
+    from collections.abc import Collection
+
+    from pandas import DataFrame
+
+    from streamlit.dataframe_util import Data
+    from streamlit.delta_generator import DeltaGenerator
+
+# Map used as the basis for st.map.
+_DEFAULT_MAP: Final[dict[str, Any]] = dict(deck_gl_json_chart.EMPTY_MAP)
+
+# Other default parameters for st.map.
+_DEFAULT_LAT_COL_NAMES: Final = {"lat", "latitude", "LAT", "LATITUDE"}
+_DEFAULT_LON_COL_NAMES: Final = {"lon", "longitude", "LON", "LONGITUDE"}
+# The frontend resolves this placeholder to the theme primary color at alpha 160.
+_DEFAULT_COLOR: Final = "primary"
+_DEFAULT_SIZE: Final = 100
+_DEFAULT_ZOOM_LEVEL: Final = 12
+_ZOOM_LEVELS: Final = [
+    360,
+    180,
+    90,
+    45,
+    22.5,
+    11.25,
+    5.625,
+    2.813,
+    1.406,
+    0.703,
+    0.352,
+    0.176,
+    0.088,
+    0.044,
+    0.022,
+    0.011,
+    0.005,
+    0.003,
+    0.001,
+    0.0005,
+    0.00025,
+]
 
 
-class Class(MacroElement):
-    """The root class of the leaflet class hierarchy"""
+class MapMixin:
+    @gather_metrics("map")
+    def map(
+        self,
+        data: Data = None,
+        *,
+        latitude: str | None = None,
+        longitude: str | None = None,
+        color: str | Color | None = None,
+        size: str | float | None = None,
+        zoom: int | None = None,
+        width: WidthWithoutContent = "stretch",
+        height: HeightWithoutContent = 500,
+        use_container_width: bool | None = None,
+        alt: str | None = None,
+    ) -> DeltaGenerator:
+        """Display a map with a scatterplot overlaid onto it.
 
-    _includes: defaultdict[str, dict] = defaultdict(dict)
+        This is a wrapper around ``st.pydeck_chart`` to quickly create
+        scatterplot charts on top of a map, with auto-centering and auto-zoom.
 
-    @classmethod
-    def include(cls, **kwargs):
-        cls._includes[cls].update(**kwargs)
+        When using this command, a service called Carto_ provides the map tiles to render
+        map content. If you're using advanced PyDeck features you may need to obtain
+        an API key from Carto first. You can do that as
+        ``pydeck.Deck(api_keys={"carto": YOUR_KEY})`` or by setting the CARTO_API_KEY
+        environment variable. See `PyDeck's documentation`_ for more information.
 
-    @classproperty
-    def includes(cls):
-        return cls._includes[cls]
+        Another common provider for map tiles is Mapbox_. If you prefer to use that,
+        you'll need to create an account at https://mapbox.com and specify your Mapbox
+        key when creating the ``pydeck.Deck`` object. You can do that as
+        ``pydeck.Deck(api_keys={"mapbox": YOUR_KEY})`` or by setting the MAPBOX_API_KEY
+        environment variable.
+
+        .. _Carto: https://carto.com
+        .. _Mapbox: https://mapbox.com
+        .. _PyDeck's documentation: https://deckgl.readthedocs.io/en/latest/deck.html
+
+        Carto and Mapbox are third-party products and Streamlit accepts no responsibility
+        or liability of any kind for Carto or Mapbox, or for any content or information
+        made available by Carto or Mapbox. The use of Carto or Mapbox is governed by
+        their respective Terms of Use.
+
+        Parameters
+        ----------
+        data : Anything supported by st.dataframe
+            The data to be plotted.
+
+        latitude : str or None
+            The name of the column containing the latitude coordinates of
+            the datapoints in the chart.
+
+            If None, the latitude data will come from any column named 'lat',
+            'latitude', 'LAT', or 'LATITUDE'.
+
+        longitude : str or None
+            The name of the column containing the longitude coordinates of
+            the datapoints in the chart.
+
+            If None, the longitude data will come from any column named 'lon',
+            'longitude', 'LON', or 'LONGITUDE'.
+
+        color : str or tuple or None
+            The color of the circles representing each datapoint.
+
+            Can be:
+
+            - ``None`` (default): Markers use the theme primary color, partly
+              transparent so overlapping points stay visible. Customize it with
+              ``theme.primaryColor``.
+            - ``"primary"``: Same fill as ``None``. If the data has a column
+              named ``primary``, Streamlit colors the markers from that column
+              instead.
+            - A hex string like "#ffaa00" or "#ffaa0088".
+            - An RGB or RGBA tuple with the red, green, blue, and alpha
+              components specified as ints from 0 to 255 or floats from 0.0 to
+              1.0.
+            - The name of the column to use for the color. Cells in this column
+              should contain colors represented as a hex string or color tuple,
+              as described above.
+
+        size : str or float or None
+            The size of the circles representing each point, in meters.
+
+            This can be:
+
+            - None, to use the default size.
+            - A number like 100, to specify a single size to use for all
+              datapoints.
+            - The name of the column to use for the size. This allows each
+              datapoint to be represented by a circle of a different size.
+
+        zoom : int
+            Zoom level as specified in
+            https://wiki.openstreetmap.org/wiki/Zoom_levels.
+
+        width : "stretch" or int
+            The width of the chart element. This can be one of the following:
+
+            - ``"stretch"`` (default): The width of the element matches the
+              width of the parent container.
+            - An integer specifying the width in pixels: The element has a
+              fixed width. If the specified width is greater than the width of
+              the parent container, the width of the element matches the width
+              of the parent container.
+
+        height : "stretch" or int
+            The height of the chart element. This can be one of the following:
+
+            - An integer specifying the height in pixels: The element has a
+              fixed height. If the content is larger than the specified
+              height, scrolling is enabled. This is ``500`` by default.
+            - ``"stretch"``: The height of the element matches the height of
+              its content or the height of the parent container, whichever is
+              larger. If the element is not in a parent container, the height
+              of the element matches the height of its content.
+
+        use_container_width : bool or None
+            Whether to override the map's native width with the width of
+            the parent container. This can be one of the following:
+
+            - ``None`` (default): Streamlit will use the map's default behavior.
+            - ``True``: Streamlit sets the width of the map to match the
+              width of the parent container.
+            - ``False``: Streamlit sets the width of the map to fit its
+              contents according to the plotting library, up to the width of
+              the parent container.
+
+            .. deprecated::
+               ``use_container_width`` is deprecated and will be removed in a
+                future release. For ``use_container_width=True``, use
+                ``width="stretch"``.
+
+        alt : str or None
+            A description of the map for screen readers and other assistive
+            technologies. If this is ``None`` (default), Streamlit does not
+            provide an accessible name for the map.
+
+            An empty or whitespace-only string is treated the same as ``None``
+            and is logged so authors notice the dual meaning of ``alt=""``
+            across commands (decorative only on ``st.image`` / ``st.pyplot``).
+
+            Keep this to a short description of the visual; it is not a full
+            text alternative for dense graphics.
+
+        Examples
+        --------
+        >>> import pandas as pd
+        >>> import streamlit as st
+        >>> from numpy.random import default_rng as rng
+        >>>
+        >>> df = pd.DataFrame(
+        >>>     rng(0).standard_normal((1000, 2)) / [50, 50] + [37.76, -122.4],
+        >>>     columns=["lat", "lon"],
+        >>> )
+        >>>
+        >>> st.map(df, alt="Sample points near San Francisco")
+
+        .. output::
+           https://doc-map.streamlit.app/
+           height: 600px
+
+        You can also customize the size and color of the datapoints:
+
+        >>> st.map(df, size=20, color="#0044ff")
+
+        And finally, you can choose different columns to use for the latitude
+        and longitude components, as well as set size and color of each
+        datapoint dynamically based on other columns:
+
+        >>> import pandas as pd
+        >>> import streamlit as st
+        >>> from numpy.random import default_rng as rng
+        >>>
+        >>> df = pd.DataFrame(
+        ...     {
+        ...         "col1": rng(0).standard_normal(1000) / 50 + 37.76,
+        ...         "col2": rng(1).standard_normal(1000) / 50 + -122.4,
+        ...         "col3": rng(2).standard_normal(1000) * 100,
+        ...         "col4": rng(3).standard_normal((1000, 4)).tolist(),
+        ...     }
+        ... )
+        >>>
+        >>> st.map(df, latitude="col1", longitude="col2", size="col3", color="col4")
+
+        .. output::
+           https://doc-map-color.streamlit.app/
+           height: 600px
+
+        """
+        # Handle use_container_width deprecation (for elements that already had width parameter)
+        if use_container_width is not None:
+            show_deprecation_warning(
+                make_deprecated_name_warning(
+                    "use_container_width",
+                    "width",
+                    "2025-12-31",
+                    "For `use_container_width=True`, use `width='stretch'`. "
+                    "For `use_container_width=False`, specify an integer width.",
+                    include_st_prefix=False,
+                ),
+                show_in_browser=False,
+            )
+            if use_container_width:
+                width = "stretch"
+            # For use_container_width=False, preserve any integer width that was set.
+
+        layout_config = create_layout_config(width=width, height=height)
+
+        map_proto = DeckGlJsonChartProto()
+        deck_gl_json = to_deckgl_json(data, latitude, longitude, size, color, zoom)
+
+        marshall(map_proto, deck_gl_json)
+
+        normalized_alt = normalize_alt(alt)
+        if normalized_alt is not None:
+            # st.map has no element ID today. Do not start hashing one just to include alt.
+            map_proto.alt = normalized_alt
+
+        return self.dg._enqueue(
+            "deck_gl_json_chart",
+            map_proto,
+            layout_config=layout_config,
+            # st.map and st.pydeck_chart share a proto. Size and color are the
+            # arguments the author passed; the generated Deck.gl spec is the
+            # map's data.
+            agent_props=agent_spec.element(
+                "map",
+                latitude=latitude,
+                longitude=longitude,
+                size=size,
+                color=color,
+                zoom=zoom,
+                alt=map_proto.alt or None,
+                data_builder=lambda: agent_data.raw_spec(map_proto.json),
+            ),
+        )
 
     @property
-    def leaflet_class_name(self):
-        # TODO: I did not check all Folium classes to see if
-        # this holds up. This breaks at least for CustomIcon.
-        return f"L.{self._name}"
+    def dg(self) -> DeltaGenerator:
+        """The associated DeltaGenerator."""
+        return cast("DeltaGenerator", self)
 
-    def render(self, **kwargs):
-        figure = self.get_root()
-        assert isinstance(
-            figure, Figure
-        ), "You cannot render this Element if it is not in a Figure."
-        if self.includes:
-            stmt = IncludeStatement(self.leaflet_class_name, **self.includes)
-            # A bit weird. I tried adding IncludeStatement directly to both
-            # figure and script, but failed. So we render this ourself.
-            figure.script.add_child(
-                Element(stmt._template.render(this=stmt, kwargs=self.includes)),
-                # make sure each class include gets rendered only once
-                name=self._name + "_includes",
-                # make sure this renders before the element itself
-                index=-1,
+
+def to_deckgl_json(
+    data: Data,
+    lat: str | None,
+    lon: str | None,
+    size: str | float | None,
+    color: str | Collection[float] | None,
+    zoom: int | None,
+) -> str:
+    """Serialize the map to a PyDeck JSON string."""
+    if data is None:
+        return json.dumps(_DEFAULT_MAP)
+
+    # TODO(harahu): iterables don't have the empty attribute. This is either
+    # a bug, or the documented data type is too broad. One or the other
+    # should be addressed
+    if hasattr(data, "empty") and data.empty:
+        return json.dumps(_DEFAULT_MAP)
+
+    df = dataframe_util.convert_anything_to_pandas_df(data)
+
+    lat_col_name = _get_lat_or_lon_col_name(df, "latitude", lat, _DEFAULT_LAT_COL_NAMES)
+    lon_col_name = _get_lat_or_lon_col_name(
+        df, "longitude", lon, _DEFAULT_LON_COL_NAMES
+    )
+    size_arg, size_col_name = _get_value_and_col_name(df, size, _DEFAULT_SIZE)
+    color_arg, color_col_name = _get_value_and_col_name(df, color, _DEFAULT_COLOR)
+
+    # Drop columns we're not using.
+    # (Sort for tests)
+    used_columns = sorted(
+        [
+            c
+            for c in {lat_col_name, lon_col_name, size_col_name, color_col_name}
+            if c is not None
+        ]
+    )
+    df = df[used_columns].copy()
+
+    converted_color_arg = _convert_color_arg_or_column(df, color_arg, color_col_name)
+
+    zoom, center_lat, center_lon = _get_viewport_details(
+        df, lat_col_name, lon_col_name, zoom
+    )
+
+    default = copy.deepcopy(_DEFAULT_MAP)
+    default["initialViewState"]["latitude"] = center_lat
+    default["initialViewState"]["longitude"] = center_lon
+    default["initialViewState"]["zoom"] = zoom
+    default["layers"] = [
+        {
+            "@@type": "ScatterplotLayer",
+            "getPosition": f"@@=[{lon_col_name}, {lat_col_name}]",
+            "getRadius": size_arg,
+            "radiusMinPixels": 3,
+            "radiusUnits": "meters",
+            "getFillColor": converted_color_arg,
+            "data": df.to_dict("records"),
+        }
+    ]
+
+    return json.dumps(default)
+
+
+def _get_lat_or_lon_col_name(
+    data: DataFrame,
+    human_readable_name: str,
+    col_name_from_user: str | None,
+    default_col_names: set[str],
+) -> str:
+    """Returns the column name to be used for latitude or longitude."""
+
+    if isinstance(col_name_from_user, str) and col_name_from_user in data.columns:
+        col_name = col_name_from_user
+
+    else:
+        # Try one of the default col_names:
+        candidate_col_name = None
+
+        for c in default_col_names:
+            if c in data.columns:
+                candidate_col_name = c
+                break
+
+        if candidate_col_name is None:
+            formatted_allowed_col_name = ", ".join(map(repr, sorted(default_col_names)))
+            formmated_col_names = ", ".join(map(repr, list(data.columns)))
+
+            raise StreamlitAPIException(
+                f"Map data must contain a {human_readable_name} column named: "
+                f"{formatted_allowed_col_name}. Existing columns: {formmated_col_names}",
+                error_id="map-missing-lat-lon-column",
             )
-        super().render(**kwargs)
+        col_name = candidate_col_name
 
-
-class Evented(Class):
-    """The base class for Layer and Map
-
-    Adds the `on` and `once` methods for event handling capabilities.
-
-    See https://leafletjs.com/reference-1.9.4.html#evented for
-    more in depth documentation. Please note that we have
-    only added the `on(<Object> eventMap)` variant of this
-    method using python keyword arguments.
-    """
-
-    def on(self, **event_map: JsCode):
-        self._add(once=False, **event_map)
-
-    def once(self, **event_map: JsCode):
-        self._add(once=True, **event_map)
-
-    def _add(self, once: bool, **event_map: JsCode):
-        for event_type, handler in event_map.items():
-            self.add_child(EventHandler(event_type, handler, once))
-
-
-class Layer(Evented):
-    """An abstract class for everything that is a Layer on the map.
-    It will be used to define whether an object will be included in
-    LayerControls.
-
-    Parameters
-    ----------
-    name : string, default None
-        The name of the Layer, as it will appear in LayerControls
-    overlay : bool, default False
-        Adds the layer as an optional overlay (True) or the base layer (False).
-    control : bool, default True
-        Whether the Layer will be included in LayerControls.
-    show: bool, default True
-        Whether the layer will be shown on opening.
-    """
-
-    def __init__(
-        self,
-        name: str | None = None,
-        overlay: bool = False,
-        control: bool = True,
-        show: bool = True,
-    ):
-        super().__init__()
-        self.layer_name = name if name is not None else self.get_name()
-        self.overlay = overlay
-        self.control = control
-        self.show = show
-
-    def render(self, **kwargs):
-        if self.show:
-            self.add_child(
-                ElementAddToElement(
-                    element_name=self.get_name(),
-                    element_parent_name=self._parent.get_name(),
-                ),
-                name=self.get_name() + "_add",
-            )
-        super().render(**kwargs)
-
-
-class FeatureGroup(Layer):
-    """
-    Create a FeatureGroup layer ; you can put things in it and handle them
-    as a single layer.  For example, you can add a LayerControl to
-    tick/untick the whole group.
-
-    Parameters
-    ----------
-    name : str, default None
-        The name of the featureGroup layer.
-        It will be displayed in the LayerControl.
-        If None get_name() will be called to get the technical (ugly) name.
-    overlay : bool, default True
-        Whether your layer will be an overlay (ticked with a check box in
-        LayerControls) or a base layer (ticked with a radio button).
-    control: bool, default True
-        Whether the layer will be included in LayerControls.
-    show: bool, default True
-        Whether the layer will be shown on opening.
-    **kwargs
-        Additional (possibly inherited) options. See
-        https://leafletjs.com/reference-1.9.4.html#featuregroup
-
-    """
-
-    _template = Template("""
-        {% macro script(this, kwargs) %}
-            var {{ this.get_name() }} = L.featureGroup(
-                {{ this.options|tojavascript }}
-            );
-        {% endmacro %}
-        """)
-
-    def __init__(
-        self,
-        name: str | None = None,
-        overlay: bool = True,
-        control: bool = True,
-        show: bool = True,
-        **kwargs: TypeJsonValue,
-    ):
-        super().__init__(name=name, overlay=overlay, control=control, show=show)
-        self._name = "FeatureGroup"
-        self.tile_name = name if name is not None else self.get_name()
-        self.options = remove_empty(**kwargs)
-
-
-class LayerGroup(Layer):
-    """
-    Create a LayerGroup layer ; you can put things in it and handle them
-    as a single layer.  For example, you can add a LayerControl to
-    tick/untick the whole group.
-
-    LayerGroup is the base class of FeatureGroup in Leaflet.
-    Unlike FeatureGroup, LayerGroup accepts custom options
-    that can be used in custom JavaScript code.
-
-    Parameters
-    ----------
-    name : str, default None
-        The name of the layer group layer.
-        It will be displayed in the LayerControl.
-        If None get_name() will be called to get the technical (ugly) name.
-    overlay : bool, default True
-        Whether your layer will be an overlay (ticked with a check box in
-        LayerControls) or a base layer (ticked with a radio button).
-    control: bool, default True
-        Whether the layer will be included in LayerControls.
-    show: bool, default True
-        Whether the layer will be shown on opening.
-    **kwargs
-        Additional (possibly inherited) options. See
-        https://leafletjs.com/reference-1.9.4.html#layergroup
-
-    """
-
-    _template = Template("""
-        {% macro script(this, kwargs) %}
-            var {{ this.get_name() }} = L.layerGroup(
-                {{ this.options|tojavascript }}
-            );
-        {% endmacro %}
-        """)
-
-    def __init__(
-        self,
-        name: str | None = None,
-        overlay: bool = True,
-        control: bool = True,
-        show: bool = True,
-        **kwargs: TypeJsonValue,
-    ):
-        super().__init__(name=name, overlay=overlay, control=control, show=show)
-        self._name = "LayerGroup"
-        self.tile_name = name if name is not None else self.get_name()
-        self.options = remove_empty(**kwargs)
-
-
-class LayerControl(MacroElement):
-    """
-    Creates a LayerControl object to be added on a folium map.
-
-    This object should be added to a Map object. Only Layer children
-    of Map are included in the layer control.
-
-    Note
-    ----
-    The LayerControl should be added last to the map.
-    Otherwise, the LayerControl and/or the controlled layers may not appear.
-
-    Parameters
-    ----------
-    position : str
-          The position of the control (one of the map corners), can be
-          'topleft', 'topright', 'bottomleft' or 'bottomright'
-          default: 'topright'
-    collapsed : bool, default True
-          If true the control will be collapsed into an icon and expanded on
-          mouse hover or touch.
-    autoZIndex : bool, default True
-          If true the control assigns zIndexes in increasing order to all of
-          its layers so that the order is preserved when switching them on/off.
-    draggable: bool, default False
-          By default the layer control has a fixed position. Set this argument
-          to True to allow dragging the control around.
-    **kwargs
-        Additional (possibly inherited) options. See
-        https://leafletjs.com/reference-1.9.4.html#control-layers
-
-    """
-
-    _template = Template("""
-        {% macro script(this,kwargs) %}
-            var {{ this.get_name() }}_layers = {
-                base_layers : {
-                    {%- for key, val in this.base_layers.items() %}
-                    {{ key|tojson }} : {{val}},
-                    {%- endfor %}
-                },
-                overlays :  {
-                    {%- for key, val in this.overlays.items() %}
-                    {{ key|tojson }} : {{val}},
-                    {%- endfor %}
-                },
-            };
-            let {{ this.get_name() }} = L.control.layers(
-                {{ this.get_name() }}_layers.base_layers,
-                {{ this.get_name() }}_layers.overlays,
-                {{ this.options|tojavascript }}
-            ).addTo({{this._parent.get_name()}});
-
-            {%- if this.draggable %}
-            new L.Draggable({{ this.get_name() }}.getContainer()).enable();
-            {%- endif %}
-
-        {% endmacro %}
-        """)
-
-    def __init__(
-        self,
-        position: str = "topright",
-        collapsed: bool = True,
-        autoZIndex: bool = True,
-        draggable: bool = False,
-        **kwargs: TypeJsonValue,
-    ):
-        super().__init__()
-        self._name = "LayerControl"
-        self.options = remove_empty(
-            position=position, collapsed=collapsed, autoZIndex=autoZIndex, **kwargs
-        )
-        self.draggable = draggable
-        self.base_layers: OrderedDict[str, str] = OrderedDict()
-        self.overlays: OrderedDict[str, str] = OrderedDict()
-
-    def reset(self) -> None:
-        self.base_layers = OrderedDict()
-        self.overlays = OrderedDict()
-
-    def render(self, **kwargs):
-        """Renders the HTML representation of the element."""
-        self.reset()
-        for item in self._parent._children.values():
-            if not isinstance(item, Layer) or not item.control:
-                continue
-            key = item.layer_name
-            if not item.overlay:
-                self.base_layers[key] = item.get_name()
-            else:
-                self.overlays[key] = item.get_name()
-        super().render()
-
-
-class Icon(MacroElement):
-    """
-    Creates an Icon object that will be rendered
-    using Leaflet.awesome-markers.
-
-    Parameters
-    ----------
-    color : str, default 'blue'
-        The color of the marker. You can use:
-
-            ['red', 'blue', 'green', 'purple', 'orange', 'darkred',
-             'lightred', 'beige', 'darkblue', 'darkgreen', 'cadetblue',
-             'darkpurple', 'white', 'pink', 'lightblue', 'lightgreen',
-             'gray', 'black', 'lightgray']
-
-        or a hex color code such as '#00A6A6'.
-
-    icon_color : str, default 'white'
-        The color of the drawing on the marker. You can use colors above,
-        or an html color code.
-    icon : str, default 'info-sign'
-        The name of the marker sign.
-        See Font-Awesome website to choose yours.
-        Warning : depending on the icon you choose you may need to adapt
-        the `prefix` as well.
-    angle : int, default 0
-        The icon will be rotated by this amount of degrees.
-    prefix : str, default 'glyphicon'
-        The prefix states the source of the icon. 'fa' for font-awesome or
-        'glyphicon' for bootstrap 3. Font Awesome brand icons (for example
-        'fa-bluetooth') automatically get the 'fa-brands' class required by
-        Font Awesome 6.
-
-    https://github.com/lvoogdt/Leaflet.awesome-markers
-
-    """
-
-    _template = Template("""
-        {% macro script(this, kwargs) %}
-            var {{ this.get_name() }} = L.AwesomeMarkers.icon(
-                {{ this.options|tojavascript }}
-            );
-        {% endmacro %}
-
-        {% macro header(this, kwargs) %}
-            {% if this.is_hex %}
-            <style>
-                /* Replace the sprite image with a pin of the same size in the given color.
-                   Leaflet positions the marker with an inline transform, so the pin is a
-                   rotated pseudo-element behind the icon. */
-                .awesome-marker-icon-{{ this.color_name }} {
-                    background-image: none;
-                }
-                .awesome-marker-icon-{{ this.color_name }}::before {
-                    content: "";
-                    position: absolute;
-                    z-index: -1;
-                    left: 3px;
-                    top: 4px;
-                    width: 29px;
-                    height: 29px;
-                    background-color: {{ this.color }};
-                    border-radius: 50% 50% 50% 0;
-                    transform: scaleY(1.14) rotate(-45deg);
-                    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25);
-                }
-            </style>
-            {% endif %}
-        {% endmacro %}
-        """)
-    color_options = {
-        "red",
-        "darkred",
-        "lightred",
-        "orange",
-        "beige",
-        "green",
-        "darkgreen",
-        "lightgreen",
-        "blue",
-        "darkblue",
-        "cadetblue",
-        "lightblue",
-        "purple",
-        "darkpurple",
-        "pink",
-        "white",
-        "gray",
-        "lightgray",
-        "black",
-    }
-
-    def __init__(
-        self,
-        color: str = "blue",
-        icon_color: str = "white",
-        icon: str = "info-sign",
-        angle: int = 0,
-        prefix: str = "glyphicon",
-        **kwargs: TypeJsonValue,
-    ):
-        super().__init__()
-        self._name = "Icon"
-
-        # 1. Determine if the input is a hex color
-        self.is_hex = (
-            isinstance(color, str) and color.startswith("#") and len(color) in (4, 7)
-        )
-        self.color = color
-
-        # 2. Strip the '#' for the CSS class name generation
-        self.color_name = color[1:] if self.is_hex else color
-
-        # 3. Allow hex codes to pass the warning check
-        if color not in self.color_options and not self.is_hex:
-            warnings.warn(
-                f"color argument of Icon should be one of: {self.color_options} or a valid hex code.",
-                stacklevel=2,
-            )
-
-        # 4. Pass the stripped color_name to the JavaScript options
-        self.options = remove_empty(
-            marker_color=self.color_name,
-            icon_color=icon_color,
-            icon=icon,
-            prefix=prefix,
-            extra_classes=extra_classes_for_icon(prefix, icon, f"fa-rotate-{angle}"),
-            **kwargs,
+    # Check that the column is well-formed.
+    # IMPLEMENTATION NOTE: We can't use isnull().values.any() because .values can return
+    # ExtensionArrays, which don't have a .any() method.
+    # (Read about ExtensionArrays here: # https://pandas.pydata.org/community/blog/extension-arrays.html)
+    # However, after a performance test I found the solution below runs basically as
+    # fast as .values.any().
+    if any(data[col_name].isna().array):
+        raise StreamlitAPIException(
+            f"Column {col_name} is not allowed to contain null values, such "
+            "as NaN, NaT, or None.",
+            error_id="map-column-contains-nulls",
         )
 
+    return col_name
 
-class Marker(MacroElement):
+
+def _get_value_and_col_name(
+    data: DataFrame,
+    value_or_name: Any,
+    default_value: Any,
+) -> tuple[str, str | None]:
+    """Take a value_or_name passed in by the Streamlit developer and return a PyDeck
+    argument and column name for that property.
+
+    This is used for the size and color properties of the chart.
+
+    Example:
+    - If the user passes size=None, this returns the default size value and no column.
+    - If the user passes size=42, this returns 42 and no column.
+    - If the user passes size="my_col_123", this returns "@@=my_col_123" and "my_col_123".
     """
-    Create a simple stock Leaflet marker on the map, with optional
-    popup text or Vincent visualization.
+
+    pydeck_arg: str
+
+    if isinstance(value_or_name, str) and value_or_name in data.columns:
+        col_name = value_or_name
+        pydeck_arg = f"@@={col_name}"
+    else:
+        col_name = None
+
+        pydeck_arg = default_value if value_or_name is None else value_or_name
+
+    return pydeck_arg, col_name
+
+
+def _convert_color_arg_or_column(
+    data: DataFrame,
+    color_arg: str,
+    color_col_name: str | None,
+) -> str | IntColorTuple | None:
+    """Converts color to a format accepted by PyDeck.
+
+    For example:
+    - If color_arg is "#fff", then returns (255, 255, 255, 255).
+    - If color_col_name is "my_col_123", then it converts everything in column my_col_123 to
+      an accepted color format such as (0, 100, 200, 255).
+
+    NOTE: This function mutates the data argument.
+    """
+
+    color_arg_out: str | IntColorTuple | None = None
+
+    if color_col_name is not None:
+        # Convert color column to the right format.
+        if len(data[color_col_name]) > 0 and is_color_like(data[color_col_name].iat[0]):
+            # Convert to object dtype first to support tuple values (pandas 3.x infers
+            # string columns as StringDtype which can't hold tuples).
+            data[color_col_name] = data[color_col_name].astype(object)
+            data[color_col_name] = data[color_col_name].map(to_int_color_tuple)
+        else:
+            raise StreamlitAPIException(
+                f'Column "{color_col_name}" does not appear to contain valid colors.',
+                error_id="map-invalid-color-column",
+            )
+
+        color_arg_out = color_arg
+
+    elif color_arg is not None:
+        # "primary" is a placeholder that the frontend resolves to
+        # theme.colors.primary at a fixed marker alpha. Other values are
+        # converted to Deck.gl int color tuples here.
+        if isinstance(color_arg, str) and color_arg.lower() == "primary":
+            color_arg_out = "primary"
+        else:
+            color_arg_out = to_int_color_tuple(color_arg)
+
+    return color_arg_out
+
+
+def _get_viewport_details(
+    data: DataFrame, lat_col_name: str, lon_col_name: str, zoom: int | None
+) -> tuple[int, float, float]:
+    """Auto-set viewport when not fully specified by user."""
+    min_lat = data[lat_col_name].min()
+    max_lat = data[lat_col_name].max()
+    min_lon = data[lon_col_name].min()
+    max_lon = data[lon_col_name].max()
+    center_lat = (max_lat + min_lat) / 2.0
+    center_lon = (max_lon + min_lon) / 2.0
+    range_lon = abs(max_lon - min_lon)
+    range_lat = abs(max_lat - min_lat)
+
+    if zoom is None:
+        longitude_distance = max(range_lat, range_lon)
+        zoom = _get_zoom_level(longitude_distance)
+
+    return zoom, center_lat, center_lon
+
+
+def _get_zoom_level(distance: float) -> int:
+    """Get the zoom level for a given distance in degrees.
+
+    See https://wiki.openstreetmap.org/wiki/Zoom_levels for reference.
 
     Parameters
     ----------
-    location: tuple or list
-        Latitude and Longitude of Marker (Northing, Easting)
-    popup: string or folium.Popup, default None
-        Label for the Marker; either an escaped HTML string to initialize
-        folium.Popup or a folium.Popup instance.
-    tooltip: str or folium.Tooltip, default None
-        Display a text when hovering over the object.
-    icon: Icon, CustomIcon or DivIcon, optional
-        the Icon plugin to use to render the marker.
-    draggable: bool, default False
-        Set to True to be able to drag the marker around the map.
+    distance : float
+        How many degrees of longitude should fit in the map.
 
     Returns
     -------
-    Marker names and HTML in obj.template_vars
-
-    Examples
-    --------
-    >>> Marker(location=[45.5, -122.3], popup="Portland, OR")
-    >>> Marker(location=[45.5, -122.3], popup=Popup("Portland, OR"))
-    # If the popup label has characters that need to be escaped in HTML
-    >>> Marker(
-    ...     location=[45.5, -122.3],
-    ...     popup=Popup("Mom & Pop Arrow Shop >>", parse_html=True),
-    ... )
-    """
-
-    _template = Template("""
-        {% macro script(this, kwargs) %}
-            var {{ this.get_name() }} = L.marker(
-                {{ this.location|tojson }},
-                {{ this.options|tojavascript }}
-            ).addTo({{ this._parent.get_name() }});
-        {% endmacro %}
-        """)
-
-    class SetIcon(MacroElement):
-        """Set the icon of a marker after both are created."""
-
-        # Leaflet reuses the current <img> element when the new icon is also an
-        # image, and keeps its inline size and margins if the new icon does not
-        # set them. Clear them first, so an icon without `icon_size` keeps the
-        # natural size of its image instead of the size of the default icon.
-        _template = Template("""
-            {% macro script(this, kwargs) %}
-                {
-                    const element = {{ this.marker.get_name() }}.getElement();
-                    if (element) {
-                        element.style.width = "";
-                        element.style.height = "";
-                        element.style.marginLeft = "";
-                        element.style.marginTop = "";
-                    }
-                }
-                {{ this.marker.get_name() }}.setIcon({{ this.icon.get_name() }});
-            {% endmacro %}
-        """)
-
-        def __init__(
-            self, marker: "Marker", icon: Union[Icon, "CustomIcon", "DivIcon"]
-        ):
-            super().__init__()
-            self._name = "SetIcon"
-            self.marker = marker
-            self.icon = icon
-
-        def render(self, **kwargs):
-            figure = self.get_root()
-            assert isinstance(
-                figure, Figure
-            ), "You cannot render this Element if it is not in a Figure."
-            script = self._template.module.__dict__.get("script", None)
-            if script is not None:
-                figure.script.add_child(
-                    Element(script(self, kwargs)),
-                    name=f"{self.marker.get_name()}_set_icon",
-                )
-
-    def __init__(
-        self,
-        location: Sequence[float] | None = None,
-        popup: Union["Popup", str, None] = None,
-        tooltip: Union["Tooltip", str, None] = None,
-        icon: Union[Icon, "CustomIcon", "DivIcon"] | None = None,
-        draggable: bool = False,
-        **kwargs: TypeJsonValue,
-    ):
-        super().__init__()
-        self._name = "Marker"
-        self.location = validate_location(location) if location is not None else None
-        self.options = remove_empty(
-            draggable=draggable or None, autoPan=draggable or None, **kwargs
-        )
-        # this attribute is not used by Marker, but by GeoJson
-        self.icon = None
-        if icon is not None:
-            self.set_icon(icon)
-        if popup is not None:
-            self.add_child(popup if isinstance(popup, Popup) else Popup(str(popup)))
-        if tooltip is not None:
-            self.add_child(
-                tooltip if isinstance(tooltip, Tooltip) else Tooltip(str(tooltip))
-            )
-
-    def _get_self_bounds(self) -> TypeBoundsReturn:
-        """Computes the bounds of the object itself.
-
-        Because a marker has only single coordinates, we repeat them.
-        """
-        assert self.location is not None
-        return cast(TypeBoundsReturn, [self.location, self.location])
-
-    def render(self):
-        if self.location is None:
-            raise ValueError(
-                f"{self._name} location must be assigned when added directly to map."
-            )
-        if self.icon:
-            self.add_child(self.SetIcon(marker=self, icon=self.icon))
-        super().render()
-
-    def set_icon(self, icon):
-        """Set the icon for this Marker"""
-        super().add_child(icon)
-        self.icon = icon
-
-    def add_child(self, child, name=None, index=None):
-        import folium.features as features
-
-        if isinstance(child, (Icon, features.CustomIcon, features.DivIcon)):
-            self.set_icon(child)
-        else:
-            super().add_child(child, name, index)
-        return self
-
-
-class Popup(MacroElement):
-    """Create a Popup instance that can be linked to a Layer.
-
-    Parameters
-    ----------
-    html: string or Element
-        Content of the Popup.
-    parse_html: bool, default False
-        True if the popup is a template that needs to the rendered first.
-    max_width: int for pixels or text for percentages, default '100%'
-        The maximal width of the popup.
-    show: bool, default False
-        True renders the popup open on page load.
-    sticky: bool, default False
-        True prevents map and other popup clicks from closing.
-    lazy: bool, default False
-        True only loads the Popup content when clicking on the Marker.
-    """
-
-    _template = Template("""
-        var {{this.get_name()}} = L.popup({{ this.options|tojavascript }});
-
-        {% for name, element in this.html._children.items() %}
-            {% if this.lazy %}
-                {{ this._parent.get_name() }}.once('click', function() {
-                    {{ this.get_name() }}.setContent($(`{{ element.render(**kwargs).replace('\\n',' ') }}`)[0]);
-                });
-            {% else %}
-                var {{ name }} = $(`{{ element.render(**kwargs).replace('\\n',' ') }}`)[0];
-                {{ this.get_name() }}.setContent({{ name }});
-            {% endif %}
-        {% endfor %}
-
-        {{ this._parent.get_name() }}.bindPopup({{ this.get_name() }})
-        {% if this.show %}.openPopup(){% endif %};
-
-        {% for name, element in this.script._children.items() %}
-            {{element.render()}}
-        {% endfor %}
-    """)  # noqa
-
-    def __init__(
-        self,
-        html: str | Element | None = None,
-        parse_html: bool = False,
-        max_width: str | int = "100%",
-        show: bool = False,
-        sticky: bool = False,
-        lazy: bool = False,
-        **kwargs: TypeJsonValue,
-    ):
-        super().__init__()
-        self._name = "Popup"
-        self.header = Element()
-        self.html = Element()
-        self.script = Element()
-
-        self.header._parent = self
-        self.html._parent = self
-        self.script._parent = self
-
-        script = not parse_html
-
-        if isinstance(html, Element):
-            self.html.add_child(html)
-        elif isinstance(html, str):
-            html = escape_backticks(html)
-            self.html.add_child(Html(html, script=script))
-
-        self.show = show
-        self.lazy = lazy
-        self.options = remove_empty(
-            max_width=max_width,
-            autoClose=False if show or sticky else None,
-            closeOnClick=False if sticky else None,
-            **kwargs,
-        )
-
-    def render(self, **kwargs):
-        """Renders the HTML representation of the element."""
-        for name, child in self._children.items():
-            child.render(**kwargs)
-
-        figure = self.get_root()
-        assert isinstance(
-            figure, Figure
-        ), "You cannot render this Element if it is not in a Figure."
-
-        figure.script.add_child(
-            Element(self._template.render(this=self, kwargs=kwargs)),
-            name=self.get_name(),
-        )
-
-
-class Tooltip(MacroElement):
-    """
-    Create a tooltip that shows text when hovering over its parent object.
-
-    Parameters
-    ----------
-    text: str
-        String to display as a tooltip on the object. If the argument is of a
-        different type it will be converted to str.
-    style: str, default None.
-        HTML inline style properties like font and colors. Will be applied to
-        a div with the text in it.
-    sticky: bool, default True
-        Whether the tooltip should follow the mouse.
-    **kwargs
-        These values will map directly to the Leaflet Options. More info
-        available here: https://leafletjs.com/reference-1.9.4.html#tooltip
+    int
+        The zoom level, from 0 to 20.
 
     """
+    for i in range(len(_ZOOM_LEVELS) - 1):
+        if _ZOOM_LEVELS[i + 1] < distance <= _ZOOM_LEVELS[i]:
+            return i
 
-    _template = Template("""
-        {% macro script(this, kwargs) %}
-            {{ this._parent.get_name() }}.bindTooltip(
-                `<div{% if this.style %} style={{ this.style|tojson }}{% endif %}>
-                     {{ this.text }}
-                 </div>`,
-                {{ this.options|tojavascript }}
-            );
-        {% endmacro %}
-        """)
-
-    def __init__(
-        self,
-        text: str,
-        style: str | None = None,
-        sticky: bool = True,
-        **kwargs: TypeJsonValue,
-    ):
-        super().__init__()
-        self._name = "Tooltip"
-
-        self.text = escape_backticks(str(text))
-
-        kwargs.update({"sticky": sticky})
-        self.options = remove_empty(**kwargs)
-
-        if style:
-            assert isinstance(
-                style, str
-            ), "Pass a valid inline HTML style property string to style."
-            # noqa outside of type checking.
-            self.style = style
+    # For small number of points the default zoom level will be used.
+    return _DEFAULT_ZOOM_LEVEL
 
 
-class FitBounds(MacroElement):
-    """Fit the map to contain a bounding box with the
-    maximum zoom level possible.
+def marshall(
+    pydeck_proto: DeckGlJsonChartProto,
+    pydeck_json: str,
+) -> None:
+    """Marshall a map proto with the given pydeck JSON specification.
 
-    Parameters
-    ----------
-    bounds: list of (latitude, longitude) points
-        Bounding box specified as two points [southwest, northeast]
-    padding_top_left: (x, y) point, default None
-        Padding in the top left corner. Useful if some elements in
-        the corner, such as controls, might obscure objects you're zooming
-        to.
-    padding_bottom_right: (x, y) point, default None
-        Padding in the bottom right corner.
-    padding: (x, y) point, default None
-        Equivalent to setting both top left and bottom right padding to
-        the same value.
-    max_zoom: int, default None
-        Maximum zoom to be used.
+    Layout configuration (width, height, etc.) is handled by the LayoutConfig
+    system and not through proto fields.
     """
+    pydeck_proto.json = pydeck_json
+    pydeck_proto.id = ""
 
-    _template = Template("""
-        {% macro script(this, kwargs) %}
-            {{ this._parent.get_name() }}.fitBounds(
-                {{ this.bounds|tojson }},
-                {{ this.options|tojson }}
-            );
-        {% endmacro %}
-        """)
-
-    def __init__(
-        self,
-        bounds: TypeBounds,
-        padding_top_left: Sequence[float] | None = None,
-        padding_bottom_right: Sequence[float] | None = None,
-        padding: Sequence[float] | None = None,
-        max_zoom: int | None = None,
-    ):
-        super().__init__()
-        self._name = "FitBounds"
-        self.bounds = bounds
-        self.options = parse_options(
-            max_zoom=max_zoom,
-            padding_top_left=padding_top_left,
-            padding_bottom_right=padding_bottom_right,
-            padding=padding,
-        )
-
-
-class FitOverlays(MacroElement):
-    """Fit the bounds of the maps to the enabled overlays.
-
-    Parameters
-    ----------
-    padding: int, default 0
-        Amount of padding in pixels applied in the corners.
-    max_zoom: int, optional
-        The maximum possible zoom to use when fitting to the bounds.
-    fly: bool, default False
-        Use a smoother, longer animation.
-    fit_on_map_load: bool, default True
-        Apply the fit when initially loading the map.
-    """
-
-    _template = Template("""
-        {% macro script(this, kwargs) %}
-        function customFlyToBounds() {
-            let bounds = L.latLngBounds([]);
-            {{ this._parent.get_name() }}.eachLayer(function(layer) {
-                if (typeof layer.getBounds === 'function') {
-                    bounds.extend(layer.getBounds());
-                }
-            });
-            if (bounds.isValid()) {
-                {{ this._parent.get_name() }}.{{ this.method }}(bounds, {{ this.options|tojavascript }});
-            }
-        }
-        {{ this._parent.get_name() }}.on('overlayadd', customFlyToBounds);
-        {%- if this.fit_on_map_load %}
-        customFlyToBounds();
-        {%- endif %}
-        {% endmacro %}
-    """)
-
-    def __init__(
-        self,
-        padding: int = 0,
-        max_zoom: int | None = None,
-        fly: bool = False,
-        fit_on_map_load: bool = True,
-    ):
-        super().__init__()
-        self._name = "FitOverlays"
-        self.method = "flyToBounds" if fly else "fitBounds"
-        self.fit_on_map_load = fit_on_map_load
-        self.options = remove_empty(padding=(padding, padding), max_zoom=max_zoom)
-
-
-class CustomPane(MacroElement):
-    """
-    Creates a custom pane to hold map elements.
-
-    Behavior is as in https://leafletjs.com/examples/map-panes/
-
-    Parameters
-    ----------
-    name: string
-        Name of the custom pane. Other map elements can be added
-        to the pane by specifying the 'pane' kwarg when constructing
-        them.
-    z_index: int or string, default 625
-        The z-index that will be associated with the pane, and will
-        determine which map elements lie over/under it. The default
-        (625) corresponds to between markers and tooltips. Default
-        panes and z-indexes can be found at
-        https://leafletjs.com/reference-1.9.4.html#map-pane
-    pointer_events: bool, default False
-        Whether or not layers in the pane should interact with the
-        cursor. Setting to False will prevent interfering with
-        pointer events associated with lower layers.
-    """
-
-    _template = Template("""
-        {% macro script(this, kwargs) %}
-            var {{ this.get_name() }} = {{ this._parent.get_name() }}.createPane(
-                {{ this.name|tojson }});
-            {{ this.get_name() }}.style.zIndex = {{ this.z_index|tojson }};
-            {% if not this.pointer_events %}
-                {{ this.get_name() }}.style.pointerEvents = 'none';
-            {% endif %}
-        {% endmacro %}
-        """)
-
-    def __init__(
-        self,
-        name: str,
-        z_index: int | str = 625,
-        pointer_events: bool = False,
-    ):
-        super().__init__()
-        self._name = "Pane"
-        self.name = name
-        self.z_index = z_index
-        self.pointer_events = pointer_events
+    # st.map builds Deck JSON itself and never constructs a PyDeck Deck, so
+    # copy MAPBOX_API_KEY onto the proto. Default styles are Carto; the
+    # frontend uses this token only if the spec selects a Mapbox style.
+    mapbox_token = os.environ.get("MAPBOX_API_KEY")
+    if mapbox_token:
+        pydeck_proto.mapbox_token = mapbox_token
