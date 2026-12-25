@@ -12,39 +12,4 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from __future__ import annotations
-
-from streamlit.runtime.runtime import Runtime, RuntimeConfig, RuntimeState
-from streamlit.runtime.session_manager import (
-    SessionClient,
-    SessionClientDisconnectedError,
-)
-
-
-def get_instance() -> Runtime:
-    """Return the singleton Runtime instance. Raise an Error if the
-    Runtime hasn't been created yet.
-    """
-    return Runtime.instance()
-
-
-def exists() -> bool:
-    """True if the singleton Runtime instance has been created.
-
-    When a Streamlit app is running in "raw mode" - that is, when the
-    app is run via `python app.py` instead of `streamlit run app.py` -
-    the Runtime will not exist, and various Streamlit functions need
-    to adapt.
-    """
-    return Runtime.exists()
-
-
-__all__ = [
-    "Runtime",
-    "RuntimeConfig",
-    "RuntimeState",
-    "SessionClient",
-    "SessionClientDisconnectedError",
-    "exists",
-    "get_instance",
-]
+# (This comment is here so the file exists in Git)
